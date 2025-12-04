@@ -3,3 +3,5 @@ logs
 .env
 package-lock.json
 *.lock
+.n8n
+.DS_Store
