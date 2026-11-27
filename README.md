@@ -44,6 +44,25 @@ Sau đó mở `http://<server>:5678`:
 
 Form: `http://<server>:5678/form/tra-cuu-hoa-don`
 
+## Cloudflare Tunnel (đưa form ra internet)
+
+`docker-compose.yaml` có sẵn service `cloudflared`, chỉ chạy khi `.env` có `COMPOSE_PROFILES=tunnel`.
+
+1. Cloudflare Zero Trust → **Networks → Tunnels** → tạo/mở tunnel → copy token (phần sau `cloudflared service install`).
+2. Trong `.env` trên server:
+   ```
+   COMPOSE_PROFILES=tunnel
+   CLOUDFLARE_TUNNEL_TOKEN=<token>
+   WEBHOOK_URL=https://hoadon.tenmien.com/
+   N8N_PROXY_HOPS=1
+   ```
+3. `docker compose up -d` → tunnel chạy cùng n8n, tự bật lại khi server khởi động lại.
+4. Tab **Public Hostname** của tunnel: Subdomain `hoadon`, Path `form/.*`, Type `HTTP`, URL `localhost:5678`
+   (chỉ mở trang form; trang quản trị n8n nên dùng hostname riêng có Cloudflare Access).
+
+Không cần `cloudflared service install` trên server. Nếu server đã có service cloudflared cho tunnel khác,
+cứ để nguyên – container này chạy độc lập.
+
 ## Lưu ý
 
 - Không xoá/di chuyển thư mục `outputs/<thời gian>/` khi đang có lượt tra cứu chạy.

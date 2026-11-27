@@ -27,8 +27,24 @@ services:
       - MAIL_FROM=${MAIL_FROM}
       # Tổng dung lượng file tối đa trong 1 email (MB). Gmail: 18 (giới hạn 25MB sau mã hoá)
       - MAIL_MAX_MB=${MAIL_MAX_MB:-18}
+      # Địa chỉ public (qua Cloudflare Tunnel) để n8n hiển thị đúng link form, vd https://hoadon.tenmien.com/
+      - WEBHOOK_URL=${WEBHOOK_URL:-}
+      - N8N_PROXY_HOPS=${N8N_PROXY_HOPS:-0}
     volumes:
       - ./.n8n:/home/node/.n8n
       - ./scripts:/data/scripts
       - ./outputs:/data/outputs
+    restart: unless-stopped
+
+  # Cloudflare Tunnel chạy cùng n8n. Chỉ bật khi .env có COMPOSE_PROFILES=tunnel (trên server).
+  # network_mode host -> Service URL trên Cloudflare Dashboard giữ nguyên http://localhost:5678
+  cloudflared:
+    image: cloudflare/cloudflared:2026.11.2
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
+    network_mode: host
+    depends_on:
+      - n8n
     restart: unless-stopped
