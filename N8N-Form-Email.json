@@ -1,54 +1,82 @@
 {
   "id": "AutoFillFormMail1",
-  "versionId": "17e2f4d2-0e70-42c6-8624-3d071a3a6297",
-  "name": "Tra cứu HĐ - Form upload + Email",
+  "versionId": "415034ac-6b4d-4593-8e6d-d61b96d7d973",
+  "name": "Tra cứu HĐ - Upload + Email",
   "nodes": [
     {
       "parameters": {
-        "formTitle": "Tra cứu hoá đơn điện tử",
-        "formDescription": "Tải lên bảng kê hoá đơn (.xlsx). Hệ thống tra cứu trên hoadondientu.gdt.gov.vn và gửi file PDF kết quả về email của bạn (khoảng 20–25 giây / hoá đơn).",
-        "formFields": {
-          "values": [
-            {
-              "fieldLabel": "File bảng kê (.xlsx)",
-              "fieldType": "file",
-              "multipleFiles": false,
-              "acceptFileTypes": ".xlsx,.xlsm",
-              "requiredField": true
-            },
-            {
-              "fieldLabel": "Email nhận kết quả",
-              "fieldType": "email",
-              "placeholder": "ten@congty.com",
-              "requiredField": true
-            }
-          ]
-        },
-        "responseMode": "onReceived",
+        "httpMethod": "GET",
+        "path": "tra-cuu-hoa-don",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "45d5ce8f-4622-540c-a743-a9e4916d09af",
+      "name": "Upload page",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        -260
+      ],
+      "webhookId": "a49859d6-c77c-5af5-862b-fd18241ad158"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Trang upload + tiến độ (1 trang): chọn file Excel + email -> tải lên -> hiện % tiến độ ngay trên trang\nconst html = `<!DOCTYPE html>\n<html lang=\"vi\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Tra cứu hoá đơn điện tử</title>\n<style>\n  *{box-sizing:border-box} body{font-family:system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif;background:#f5f6f8;color:#1f2937;margin:0;padding:24px}\n  .card{max-width:560px;margin:40px auto;background:#fff;border-radius:12px;box-shadow:0 2px 12px rgba(0,0,0,.08);padding:28px}\n  h1{font-size:21px;margin:0 0 6px} p.sub{color:#6b7280;margin:0 0 22px;font-size:14px;line-height:1.5}\n  label{display:block;font-weight:600;font-size:14px;margin:16px 0 6px}\n  input[type=email],input[type=file]{width:100%;padding:10px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;background:#fff}\n  button{margin-top:22px;width:100%;padding:12px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-size:15px;font-weight:600;cursor:pointer}\n  button:disabled{background:#93c5fd;cursor:wait}\n  .msg{margin-top:14px;font-size:14px;color:#dc2626}\n  .file{color:#6b7280;margin-bottom:18px;word-break:break-all;font-size:14px}\n  .bar{height:14px;background:#e5e7eb;border-radius:7px;overflow:hidden}\n  .fill{height:100%;width:0;background:#2563eb;transition:width .6s}\n  .fill.done{background:#16a34a}.fill.failed{background:#dc2626}\n  .row{display:flex;justify-content:space-between;margin:10px 0 16px;font-size:15px}\n  .pct{font-weight:700}\n  .counts{display:flex;gap:14px;flex-wrap:wrap;font-size:14px}\n  .ok{color:#16a34a}.nf{color:#b45309}.err{color:#dc2626}\n  .state{margin-top:18px;padding:12px 14px;border-radius:8px;background:#eff6ff;font-size:14px;line-height:1.5}\n  .state.done{background:#f0fdf4}.state.failed{background:#fef2f2}\n  .muted{color:#6b7280;font-size:13px;margin-top:14px;line-height:1.5}\n  a{color:#2563eb} .hidden{display:none}\n</style></head><body>\n<div class=\"card\">\n  <h1>Tra cứu hoá đơn điện tử</h1>\n  <form id=\"upload\">\n    <p class=\"sub\">Tải lên bảng kê hoá đơn (.xlsx). Hệ thống tra cứu từng hoá đơn trên hoadondientu.gdt.gov.vn\n      và gửi file PDF kết quả về email của bạn.</p>\n    <label for=\"f\">File bảng kê (.xlsx)</label>\n    <input id=\"f\" name=\"file\" type=\"file\" accept=\".xlsx,.xlsm\" required>\n    <label for=\"e\">Email nhận kết quả</label>\n    <input id=\"e\" name=\"email\" type=\"email\" placeholder=\"ten@congty.com\" required>\n    <button id=\"btn\" type=\"submit\">Gửi tra cứu</button>\n    <div class=\"msg\" id=\"msg\"></div>\n  </form>\n  <div id=\"progress\" class=\"hidden\">\n    <div class=\"file\" id=\"pfile\">Đang tải…</div>\n    <div class=\"bar\"><div class=\"fill\" id=\"fill\"></div></div>\n    <div class=\"row\"><span id=\"count\">–</span><span class=\"pct\" id=\"pct\">0%</span></div>\n    <div class=\"counts\">\n      <span class=\"ok\">✔ Tồn tại: <b id=\"ok\">0</b></span>\n      <span class=\"nf\">✖ Không tồn tại: <b id=\"nf\">0</b></span>\n      <span class=\"err\">⚠ Lỗi: <b id=\"er\">0</b></span>\n    </div>\n    <div class=\"state\" id=\"state\">Đang tải trạng thái…</div>\n    <div class=\"muted\">Có thể đóng trang này, kết quả vẫn được gửi qua email.\n      Lưu lại địa chỉ trang để xem tiến độ sau. <a href=\"?\" id=\"again\" class=\"hidden\">Tra cứu file khác</a></div>\n  </div>\n</div>\n<script>\nconst BASE = location.pathname.replace(/[^/]*$/, '');          // .../webhook/\nconst LABEL = {\n  received: 'Đã nhận file, đang đọc dữ liệu…', queued: 'Đang chờ trong hàng đợi',\n  running: 'Đang tra cứu trên hoadondientu.gdt.gov.vn', looked_up: 'Tra cứu xong, chuẩn bị tạo file kết quả…',\n  pdf: 'Đang tạo file PDF kết quả…', sending: 'Đang gửi email…', done: 'Hoàn tất', failed: 'Không thành công',\n  unknown: 'Không tìm thấy lượt tra cứu này (link sai hoặc đã quá 7 ngày).'\n};\nconst $ = i => document.getElementById(i);\nconst fmt = s => { s = Math.max(0, Math.round(s)); const m = Math.floor(s / 60); return m ? m + ' phút ' + (s % 60) + ' giây' : s + ' giây'; };\n\n$('upload').addEventListener('submit', async ev => {\n  ev.preventDefault();\n  $('btn').disabled = true; $('btn').textContent = 'Đang tải lên…'; $('msg').textContent = '';\n  try {\n    const r = await fetch(BASE + 'tra-cuu-upload', { method: 'POST', body: new FormData($('upload')) });\n    const d = await r.json().catch(() => ({}));\n    if (!r.ok || !d.jobId) throw new Error(d.message || ('Lỗi máy chủ (' + r.status + ')'));\n    history.replaceState(null, '', '?id=' + encodeURIComponent(d.jobId));\n    show(d.jobId);\n  } catch (e) {\n    $('msg').textContent = 'Tải lên thất bại: ' + e.message;\n    $('btn').disabled = false; $('btn').textContent = 'Gửi tra cứu';\n  }\n});\n\nfunction show(id) { $('upload').classList.add('hidden'); $('progress').classList.remove('hidden'); tick(id); }\n\nasync function tick(id) {\n  let st;\n  try { st = await (await fetch(BASE + 'tra-cuu-tien-do?id=' + encodeURIComponent(id), { cache: 'no-store' })).json(); }\n  catch (e) { $('state').textContent = 'Mất kết nối, đang thử lại…'; return setTimeout(() => tick(id), 5000); }\n  const total = st.total || 0, done = st.done || 0, end = ['done', 'failed', 'unknown'].includes(st.state);\n  let pct = total ? Math.floor(done * 100 / total) : 0;\n  if (['looked_up', 'pdf', 'sending'].includes(st.state)) pct = Math.max(pct, 99);\n  if (st.state === 'done') pct = 100;\n  $('pfile').textContent = (st.fileName || '') + (st.email ? ' → ' + st.email : '');\n  $('fill').style.width = pct + '%';\n  $('fill').className = 'fill' + (st.state === 'done' ? ' done' : (st.state === 'failed' || st.state === 'unknown') ? ' failed' : '');\n  $('pct').textContent = pct + '%';\n  $('count').textContent = total ? done + ' / ' + total + ' hoá đơn' : '–';\n  $('ok').textContent = st.ok || 0; $('nf').textContent = st.not_found || 0; $('er').textContent = st.error || 0;\n  let text = LABEL[st.state] || st.state;\n  if (st.state === 'queued') text += ': vị trí ' + (st.position || 1) + '. Sẽ tự bắt đầu khi tới lượt.';\n  if (st.state === 'running') {\n    if (st.current) text += ' – hoá đơn ' + st.current;\n    if (done > 0 && st.startedAt) text += '. Còn khoảng ' + fmt((Date.now() / 1000 - st.startedAt) / done * (total - done)) + '.';\n  }\n  if (st.message && (st.state === 'done' || st.state === 'failed')) text += ': ' + st.message;\n  if (!end && st.updated && Date.now() / 1000 - st.updated > 600)\n    text += ' (Không có cập nhật hơn 10 phút – có thể đã gặp sự cố, hãy kiểm tra email hoặc liên hệ quản trị.)';\n  $('state').textContent = text;\n  $('state').className = 'state' + (st.state === 'done' ? ' done' : (st.state === 'failed' || st.state === 'unknown') ? ' failed' : '');\n  if (end) $('again').classList.remove('hidden'); else setTimeout(() => tick(id), 3000);\n}\n\nconst qid = new URLSearchParams(location.search).get('id');\nif (qid) show(qid);\n</script></body></html>`;\nreturn [{ json: { contentType: 'text/html; charset=utf-8', body: html } }];\n"
+      },
+      "id": "ca1848d3-c9d4-5fe2-834c-154ab7a71f51",
+      "name": "Upload page HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.body }}",
         "options": {
-          "path": "tra-cuu-hoa-don",
-          "buttonLabel": "Gửi tra cứu",
-          "respondWithOptions": {
-            "values": {
-              "respondWith": "text",
-              "formSubmittedText": "Đã nhận file. Kết quả sẽ được gửi tới email của bạn khi tra cứu xong."
-            }
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "={{ $json.contentType }}"
+              }
+            ]
           }
         }
       },
-      "id": "50ef1108-413c-5381-85ef-e9f23fbbf114",
-      "name": "Form upload",
-      "type": "n8n-nodes-base.formTrigger",
-      "typeVersion": 2.3,
+      "id": "9aa0fc50-4a58-598a-ae34-5951a3bcf10e",
+      "name": "Respond page",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        440,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "tra-cuu-upload",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "8baf5b8d-80e6-5074-b56b-2e8ce6475be6",
+      "name": "Upload",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
       "position": [
         0,
         0
       ],
-      "webhookId": "005a4ae3-077b-556c-9def-dbce957ef282"
+      "webhookId": "34f57822-dbeb-5a7c-9bdb-f6994683a1df"
     },
     {
       "parameters": {
-        "jsCode": "// Lấy file Excel + email từ form, ghi file tạm ra đĩa cho script Python đọc\nconst item = $input.first();\nconst key = Object.keys(item.binary || {})[0];\nif (!key) throw new Error('Form không có file đính kèm');\nconst bin = item.binary[key];\nconst name = String(bin.fileName || 'bang ke.xlsx');\nconst email = String(Object.entries(item.json).find(([k]) => /email/i.test(k))?.[1] || '').trim();\nconst path = `/data/outputs/_excel_${$execution.id}_${Date.now()}.xlsx`;  // file tạm, bị xoá ngay sau khi đọc\nconst q = s => \"'\" + String(s).replace(/'/g, `'\\\\''`) + \"'\";\nreturn [{\n  json: { path, name, email, cmd: `python3 /data/scripts/parse_invoice_excel.py ${q(path)} ${q(name)} --delete --save-invoices ${q(path + '.invoices.json')}` },\n  binary: { data: bin },\n}];\n"
+        "jsCode": "// Nhận file Excel + email từ trang upload, ghi file tạm ra đĩa cho script Python đọc. jobId = id lượt chạy n8n.\nconst item = $input.first();\nconst key = Object.keys(item.binary || {})[0];\nif (!key) throw new Error('Chưa chọn file Excel');\nconst bin = item.binary[key];\nconst name = String(bin.fileName || 'bang ke.xlsx');\nif (!/\\.(xlsx|xlsm)$/i.test(name)) throw new Error('Chỉ nhận file Excel .xlsx');\nconst body = item.json.body || item.json;\nconst email = String(body.email || '').trim();\nif (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) throw new Error('Email không hợp lệ');\nconst jobId = String($execution.id);\nconst path = `/data/outputs/_excel_${jobId}_${Date.now()}.xlsx`;  // file tạm, xoá ngay sau khi đọc\nconst q = s => \"'\" + String(s).replace(/'/g, `'\\\\''`) + \"'\";\nreturn [{\n  json: {\n    jobId, path, name, email,\n    initCmd: `python3 /data/scripts/jobs.py init ${q(jobId)} ${q(name)} ${q(email)}`,\n    cmd: `python3 /data/scripts/parse_invoice_excel.py ${q(path)} ${q(name)} --delete --save-invoices ${q(path + '.invoices.json')}`,\n  },\n  binary: { data: bin },\n}];\n"
       },
       "id": "6d2818fa-6cad-51d3-ac3f-76f5afad0a86",
       "name": "Prepare Excel",
@@ -56,6 +84,66 @@
       "typeVersion": 2,
       "position": [
         220,
+        0
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ message: String($json.error?.message || $json.error || 'Lỗi').split(' [line')[0] }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "a14c3366-fcb1-5c19-ab0d-962368271cdc",
+      "name": "Respond upload error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        440,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "command": "={{ $json.initCmd }}"
+      },
+      "id": "95d3babc-d2d3-5345-b625-2c13d9c82fb2",
+      "name": "Init job",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ jobId: $('Prepare Excel').first().json.jobId }) }}",
+        "options": {}
+      },
+      "id": "2a9b269f-de06-5480-a1c5-84c1fdd75fef",
+      "name": "Respond job id",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $('Prepare Excel').all();"
+      },
+      "id": "ce540e95-67d7-583b-bc65-299e4ea74544",
+      "name": "Restore Excel",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
         0
       ]
     },
@@ -71,7 +159,7 @@
       "type": "n8n-nodes-base.readWriteFile",
       "typeVersion": 1,
       "position": [
-        440,
+        1100,
         0
       ]
     },
@@ -84,7 +172,7 @@
       "type": "n8n-nodes-base.executeCommand",
       "typeVersion": 1,
       "position": [
-        660,
+        1320,
         0
       ],
       "executeOnce": true,
@@ -99,20 +187,20 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        880,
+        1540,
         0
       ]
     },
     {
       "parameters": {
-        "jsCode": "// Truyền danh sách hoá đơn sang Python qua FILE (tham số lệnh bị giới hạn ~128KB -> lỗi E2BIG với file lớn)\nconst f = $json.invoicesFile;\nif (f) {\n  return [{ json: { cmd: `python3 -u /data/scripts/fill_invoice_form.py --file '${f}'` } }];\n}\n// Không có hoá đơn nào -> script trả lỗi \"Không có hoá đơn hợp lệ\" để đi nhánh báo lỗi\nreturn [{ json: { cmd: `python3 -u /data/scripts/fill_invoice_form.py --b64 'W10='` } }];\n"
+        "jsCode": "// Danh sách hoá đơn truyền qua FILE (tham số lệnh giới hạn ~128KB). --job: thư mục riêng + hàng đợi + tiến độ\nconst f = $json.invoicesFile;\nconst job = $('Prepare Excel').first().json.jobId;\nif (f) {\n  return [{ json: { cmd: `python3 -u /data/scripts/fill_invoice_form.py --job '${job}' --file '${f}'` } }];\n}\n// Không có hoá đơn hợp lệ -> script trả lỗi để đi nhánh báo lỗi\nreturn [{ json: { cmd: `python3 -u /data/scripts/fill_invoice_form.py --job '${job}' --b64 'W10='` } }];\n"
       },
       "id": "5331a098-82fc-5f5d-8658-0473839d9422",
       "name": "Make data to PY selenium",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1100,
+        1760,
         0
       ]
     },
@@ -125,7 +213,7 @@
       "type": "n8n-nodes-base.executeCommand",
       "typeVersion": 1,
       "position": [
-        1320,
+        1980,
         0
       ],
       "executeOnce": true,
@@ -140,7 +228,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1540,
+        2200,
         0
       ]
     },
@@ -155,7 +243,7 @@
           },
           "conditions": [
             {
-              "id": "181fb33a-98f8-4805-bf85-b946c4cbf000",
+              "id": "053fc716-961b-40e8-8f67-6cfed173f874",
               "leftValue": "={{ $json.status }}",
               "rightValue": "error",
               "operator": {
@@ -174,20 +262,20 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        1760,
+        2420,
         0
       ]
     },
     {
       "parameters": {
-        "jsCode": "// Không tra cứu được (file sai mẫu, lỗi captcha...) -> báo lỗi qua email\nconst p = $('Prepare Excel').first().json;\nconst d = $json;\nconst esc = s => String(s ?? '').replace(/[&<>\"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[ch]));\nconst skipped = (d.skipped || []).slice(0, 30)\n  .map(s => `Sheet '${esc(s.sheet)}' dòng ${s.row}: ${esc(s.reason)}${s.value ? ` – \"${esc(s.value)}\"` : ''}`);\nreturn [{ json: {\n  to: p.email,\n  subject: `Không tra cứu được hoá đơn - ${p.name}`,\n  html: `<p>Không tra cứu được file <b>${esc(p.name)}</b>.</p>\n         <p>Lý do: <b>${esc(d.message || 'Không rõ')}</b></p>\n         ${skipped.length ? `<p>Các dòng bị bỏ qua:<br>${skipped.join('<br>')}</p>` : ''}\n         <p>Kiểm tra file cần có các cột: Ký hiệu hoá đơn, Số hoá đơn, MST người bán, Giá trị hoá đơn.</p>`,\n} }];\n"
+        "jsCode": "// Không tra cứu được (file sai mẫu, lỗi tạo PDF...) -> báo lỗi qua email\nconst p = $('Prepare Excel').first().json;\nconst d = $json;\nconst reason = d.message || d.error?.message || d.error || 'Không rõ';\nconst esc = s => String(s ?? '').replace(/[&<>\"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[ch]));\nconst skipped = (d.skipped || []).slice(0, 30)\n  .map(s => `Sheet '${esc(s.sheet)}' dòng ${s.row}: ${esc(s.reason)}${s.value ? ` – \"${esc(s.value)}\"` : ''}`);\nreturn [{ json: {\n  to: p.email,\n  reason: String(reason),\n  subject: `Không tra cứu được hoá đơn - ${p.name}`,\n  html: `<p>Không tra cứu được file <b>${esc(p.name)}</b>.</p>\n         <p>Lý do: <b>${esc(reason)}</b></p>\n         ${skipped.length ? `<p>Các dòng bị bỏ qua:<br>${skipped.join('<br>')}</p>` : ''}\n         <p>Kiểm tra file cần có các cột: Ký hiệu hoá đơn, Số hoá đơn, MST người bán, Giá trị hoá đơn.</p>`,\n} }];\n"
       },
       "id": "f2c302eb-7b48-52e8-8c24-5c84bbc16c6a",
       "name": "Error email content",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1980,
+        2640,
         220
       ]
     },
@@ -205,7 +293,7 @@
       "type": "n8n-nodes-base.emailSend",
       "typeVersion": 2.1,
       "position": [
-        2200,
+        2860,
         220
       ],
       "credentials": {
@@ -214,18 +302,19 @@
           "name": "SMTP gửi kết quả"
         }
       },
-      "webhookId": "46928058-37f9-48be-98ca-9f43285f314d"
+      "webhookId": "384a1727-9d2c-4a6f-9496-edb4339259d8",
+      "onError": "continueRegularOutput"
     },
     {
       "parameters": {
-        "jsCode": "// Tạo PDF, tách mỗi file < 10MB để gửi kèm email\nconst d = $json;\n// Không truyền danh sách kết quả qua lệnh (quá dài với file lớn): script PDF tự đọc results.json trong thư mục\nconst payload = Buffer.from(JSON.stringify({\n  folder: d.folderPath || `/data/outputs/${d.folder}`,\n  newName: d.newName,\n  skipped: (d.skipped || []).slice(0, 300),\n  warnings: d.warnings || [],\n  maxPartMB: 9.5,  // mỗi file PDF < 10MB\n})).toString('base64');\nreturn [{ json: { cmd: `echo '${payload}' | python3 -u /data/scripts/generate_invoice_pdf.py` } }];\n"
+        "jsCode": "// Tạo PDF (mỗi file < 10MB). Cập nhật trạng thái trang tiến độ: pdf -> sending\nconst d = $json;\nconst job = $('Prepare Excel').first().json.jobId;\nconst payload = Buffer.from(JSON.stringify({\n  folder: d.folderPath || `/data/outputs/${d.folder}`,\n  newName: d.newName,\n  skipped: (d.skipped || []).slice(0, 300),\n  warnings: d.warnings || [],\n  maxPartMB: 9.5,\n})).toString('base64');\nconst J = `python3 /data/scripts/jobs.py set '${job}'`;\nreturn [{ json: { cmd: `${J} pdf >/dev/null; echo '${payload}' | python3 -u /data/scripts/generate_invoice_pdf.py && ${J} sending >/dev/null` } }];\n"
       },
       "id": "bf018c14-421e-5554-aff5-053d5a057377",
       "name": "Make data to PY create PDF",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1980,
+        2640,
         0
       ]
     },
@@ -238,7 +327,7 @@
       "type": "n8n-nodes-base.executeCommand",
       "typeVersion": 1,
       "position": [
-        2200,
+        2860,
         0
       ],
       "onError": "continueRegularOutput"
@@ -252,9 +341,10 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        2420,
+        3080,
         0
-      ]
+      ],
+      "onError": "continueErrorOutput"
     },
     {
       "parameters": {
@@ -266,7 +356,7 @@
       "type": "n8n-nodes-base.readWriteFile",
       "typeVersion": 1,
       "position": [
-        2640,
+        3300,
         0
       ]
     },
@@ -279,7 +369,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        2860,
+        3520,
         0
       ],
       "executeOnce": true
@@ -300,7 +390,7 @@
       "type": "n8n-nodes-base.emailSend",
       "typeVersion": 2.1,
       "position": [
-        3080,
+        3740,
         0
       ],
       "credentials": {
@@ -309,12 +399,147 @@
           "name": "SMTP gửi kết quả"
         }
       },
-      "webhookId": "286911d0-b3fc-4384-b059-25f6e219667d"
+      "webhookId": "872d70b0-80ad-4f4a-b8ee-d07a15144294",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Kết thúc lượt: ghi trạng thái cuối + XOÁ dữ liệu của lượt (ảnh, PDF, file tạm) để không làm nặng server\nconst p = $('Prepare Excel').first().json;\nconst q = s => \"'\" + String(s ?? '').replace(/'/g, `'\\\\''`).slice(0, 300) + \"'\";\nconst node = $prevNode.name;\nlet state = 'done', msg = `Đã gửi kết quả tới ${p.email}`;\nif (node === 'Send error email') {\n  state = 'failed';\n  msg = $('Error email content').first().json.reason + ($json.error ? ' (gửi email báo lỗi thất bại)' : '');\n} else if ($json.error) {\n  state = 'failed';\n  msg = 'Gửi email thất bại: ' + ($json.error.message || $json.error);\n}\nreturn [{ json: { cmd: `python3 /data/scripts/jobs.py finish ${q(p.jobId)} ${state} ${q(msg)}` } }];\n"
+      },
+      "id": "8493c953-852f-5fe8-95ff-52445345182b",
+      "name": "Finish job cmd",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "command": "={{ $json.cmd }}"
+      },
+      "id": "cfe697d3-1fc6-5cf5-84ce-f465c306cef0",
+      "name": "Finish job + cleanup",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        4180,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "tra-cuu-tien-do",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c5921375-a86d-5f27-92e5-6d307b7a9863",
+      "name": "Progress page",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        480
+      ],
+      "webhookId": "84dbba10-0a9e-53e8-ab78-8323224c4436"
+    },
+    {
+      "parameters": {
+        "jsCode": "const id = String($json.query?.id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);\nreturn [{ json: { id, format: $json.query?.format || 'html',\n  cmd: id ? `python3 /data/scripts/jobs.py show '${id}'` : `echo '{\"state\":\"unknown\"}'` } }];\n"
+      },
+      "id": "bd97a58d-7069-51fd-8262-be024a570de4",
+      "name": "Status cmd",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "command": "={{ $json.cmd }}"
+      },
+      "id": "5bd9b8a9-9a46-5ac3-b949-e912fcfa2ee9",
+      "name": "Read status",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        440,
+        480
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Trả trạng thái lượt tra cứu dạng JSON cho trang upload gọi lại mỗi 3 giây\nlet st;\ntry { st = JSON.parse(String($json.stdout || '').trim().split('\\n').pop()); } catch (e) { st = { state: 'unknown' }; }\nreturn [{ json: { contentType: 'application/json; charset=utf-8', body: JSON.stringify(st) } }];\n"
+      },
+      "id": "3544eb36-b0ac-528e-945b-9b2c4f4f54a7",
+      "name": "Status response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.body }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "={{ $json.contentType }}"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      },
+      "id": "f2b693f2-1956-5e6d-bf88-be32408e6c76",
+      "name": "Respond status",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        880,
+        480
+      ]
     }
   ],
   "pinData": {},
   "connections": {
-    "Form upload": {
+    "Upload page": {
+      "main": [
+        [
+          {
+            "node": "Upload page HTML",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload page HTML": {
+      "main": [
+        [
+          {
+            "node": "Respond page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload": {
       "main": [
         [
           {
@@ -326,6 +551,46 @@
       ]
     },
     "Prepare Excel": {
+      "main": [
+        [
+          {
+            "node": "Init job",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond upload error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Init job": {
+      "main": [
+        [
+          {
+            "node": "Respond job id",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond job id": {
+      "main": [
+        [
+          {
+            "node": "Restore Excel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Excel": {
       "main": [
         [
           {
@@ -431,6 +696,35 @@
         ]
       ]
     },
+    "Send error email": {
+      "main": [
+        [
+          {
+            "node": "Finish job cmd",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse PDF output": {
+      "main": [
+        [
+          {
+            "node": "Read PDF files",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error email content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
     "Make data to PY create PDF": {
       "main": [
         [
@@ -447,17 +741,6 @@
         [
           {
             "node": "Parse PDF output",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Parse PDF output": {
-      "main": [
-        [
-          {
-            "node": "Read PDF files",
             "type": "main",
             "index": 0
           }
@@ -485,11 +768,88 @@
           }
         ]
       ]
+    },
+    "Send result email": {
+      "main": [
+        [
+          {
+            "node": "Finish job cmd",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finish job cmd",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finish job cmd": {
+      "main": [
+        [
+          {
+            "node": "Finish job + cleanup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Progress page": {
+      "main": [
+        [
+          {
+            "node": "Status cmd",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Status cmd": {
+      "main": [
+        [
+          {
+            "node": "Read status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read status": {
+      "main": [
+        [
+          {
+            "node": "Status response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Status response": {
+      "main": [
+        [
+          {
+            "node": "Respond status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
   "settings": {
-    "executionOrder": "v1"
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
   },
   "tags": []
 }

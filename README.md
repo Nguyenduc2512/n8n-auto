@@ -1,6 +1,6 @@
 # Tra cứu hoá đơn điện tử (n8n + Selenium)
 
-Tải bảng kê hoá đơn (.xlsx) lên một trang form → hệ thống tra cứu từng hoá đơn trên
+Tải bảng kê hoá đơn (.xlsx) lên trang web → xem **% tiến độ** ngay trên trang → hệ thống tra cứu từng hoá đơn trên
 [hoadondientu.gdt.gov.vn](https://hoadondientu.gdt.gov.vn) → gửi kết quả về email dưới dạng 2 file PDF:
 
 - `<tên file>_KetQuaTraCuu_<thời gian>.pdf` – bảng tổng hợp (Tồn tại / Không tồn tại / Lỗi) + các dòng Excel bị bỏ qua
@@ -11,11 +11,18 @@ Mỗi file PDF luôn **dưới 10 MB** (file lớn được tách thành `_p1`, 
 
 Tốc độ khoảng 3–4 giây / hoá đơn. Captcha được tự giải (không cần dịch vụ ngoài, không tốn phí).
 
+**Hàng đợi:** mỗi lượt tra cứu dùng khoảng 1 CPU + 300–400 MB RAM (n8n nền ~600 MB). Tối đa `LOOKUP_CONCURRENCY`
+lượt (mặc định 2) chạy cùng lúc, lượt sau tự chờ và hiện vị trí hàng đợi trên trang tiến độ.
+
+**Dọn dẹp:** gửi mail xong (hoặc lỗi) là xoá toàn bộ ảnh/PDF/file tạm của lượt đó; chỉ giữ file trạng thái nhỏ
+7 ngày cho trang tiến độ. Lượt bỏ dở > 24 giờ tự xoá. n8n không lưu lượt chạy thành công, lượt lỗi giữ 72 giờ.
+
 ## Cấu trúc
 
 | Đường dẫn | Vai trò |
 |---|---|
-| `N8N-Form-Email.json` | Workflow n8n duy nhất: Form upload → tra cứu → PDF → email |
+| `N8N-Form-Email.json` | Workflow n8n duy nhất: trang upload + tiến độ → tra cứu → PDF → email |
+| `scripts/jobs.py` | Trạng thái/tiến độ từng lượt, hàng đợi, dọn dẹp |
 | `scripts/parse_invoice_excel.py` | Đọc Excel linh hoạt: mọi sheet, tự tìm dòng tiêu đề và cột, ô gộp, lọc dòng rác |
 | `scripts/fill_invoice_form.py` | Tra cứu bằng Chromium headless, tự giải captcha, chụp màn hình |
 | `scripts/captcha_svg_solver.py` + `captcha_templates.json` | Bộ giải captcha SVG của cổng thuế |
@@ -42,9 +49,9 @@ Sau đó mở `http://<server>:5678`:
 4. Mở 2 node **Send result email** và **Send error email** → chọn credential SMTP vừa tạo → **Save**.
 5. Bật **Active** cho workflow.
 
-Form: `http://<server>:5678/form/tra-cuu-hoa-don`
+Trang tra cứu: `http://<server>:5678/webhook/tra-cuu-hoa-don`
 
-## Cloudflare Tunnel (đưa form ra internet)
+## Cloudflare Tunnel (đưa trang tra cứu ra internet)
 
 `docker-compose.yaml` có sẵn service `cloudflared`, chỉ chạy khi `.env` có `COMPOSE_PROFILES=tunnel`.
 
@@ -57,15 +64,17 @@ Form: `http://<server>:5678/form/tra-cuu-hoa-don`
    N8N_PROXY_HOPS=1
    ```
 3. `docker compose up -d` → tunnel chạy cùng n8n, tự bật lại khi server khởi động lại.
-4. Tab **Public Hostname** của tunnel: Subdomain `hoadon`, Path `form/.*`, Type `HTTP`, URL `localhost:5678`
-   (chỉ mở trang form; trang quản trị n8n nên dùng hostname riêng có Cloudflare Access).
+4. Tab **Public Hostname** của tunnel: Subdomain `hoadon`, Path `webhook/tra-cuu.*`, Type `HTTP`, URL `localhost:5678`
+   (chỉ mở trang tra cứu; trang quản trị n8n nên dùng hostname riêng có Cloudflare Access).
+5. (Tuỳ chọn) Redirect Rule: `hoadon.tenmien.com/` → `https://hoadon.tenmien.com/webhook/tra-cuu-hoa-don`.
 
 Không cần `cloudflared service install` trên server. Nếu server đã có service cloudflared cho tunnel khác,
 cứ để nguyên – container này chạy độc lập.
 
 ## Lưu ý
 
-- Không xoá/di chuyển thư mục `outputs/<thời gian>/` khi đang có lượt tra cứu chạy.
+- Không xoá/di chuyển thư mục `outputs/jobs/` khi đang có lượt tra cứu chạy.
+- Không mở `.n8n/database.sqlite` bằng công cụ bên ngoài khi n8n đang chạy (có thể làm hỏng database).
 - File Excel cần có các cột: Ký hiệu hoá đơn, Số hoá đơn, MST người bán, Giá trị hoá đơn (tên cột linh hoạt).
 - Nếu captcha bị giải sai nhiều (cổng thuế đổi font): chạy
   `docker compose exec n8n python3 /data/scripts/probe_captcha.py 40` để thu mẫu mới và dựng lại `captcha_templates.json`.

@@ -39,6 +39,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from captcha_svg_solver import CaptchaUnsolvable, solve_svg, _load as load_svg_templates  # noqa: E402
+import jobs  # noqa: E402
 
 # ===== CONFIG =====
 PORTAL_URL = "https://hoadondientu.gdt.gov.vn"
@@ -515,10 +516,26 @@ def _session_dead(driver):
         return True
 
 
+def arg_value(name):
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else None
+
+
 def main():
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_dir = OUTPUT_DIR / timestamp
-    out = {"status": "done", "folder": timestamp, "folderPath": str(out_dir), "message": None, "results": []}
+    job_id = arg_value("--job")
+    if job_id:  # mỗi lượt 1 thư mục riêng -> các lượt chạy song song không lẫn ảnh của nhau
+        out_dir = jobs.job_dir(job_id)
+        folder = f"jobs/{jobs.safe_id(job_id)}"
+    else:
+        folder = f"{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}"
+        out_dir = OUTPUT_DIR / folder
+    out = {"status": "done", "folder": folder, "folderPath": str(out_dir), "message": None, "results": []}
+
+    def progress(**kw):
+        if job_id:
+            try:
+                jobs.write_status(job_id, **kw)
+            except Exception as e:
+                log(f"⚠️ Không ghi được tiến độ: {e}")
 
     try:
         invoices = read_invoices()
@@ -533,10 +550,17 @@ def main():
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    # Hàng đợi: tối đa LOOKUP_CONCURRENCY lượt tra cứu chạy cùng lúc, lượt sau chờ tới lượt
+    slot = jobs.acquire_slot(job_id, log) if job_id else None
+    counts = {"ok": 0, "not_found": 0, "error": 0}
+    progress(state="running", total=len(invoices), done=0, startedAt=time.time(), position=None, **counts)
+
     try:
         check_captcha_provider()
     except FatalError as e:
         out.update(status="error", message=str(e))
+        if slot:
+            slot.release()
         emit(out)
         return
 
@@ -553,6 +577,7 @@ def main():
                 continue
 
             log(f"➡️ ({idx}/{len(invoices)}) Hoá đơn {inv.get('invoiceNumber')} - {inv.get('invoiceCode')}")
+            progress(current=f"{inv.get('invoiceNumber')} - {inv.get('invoiceCode')}")
             try:
                 res = process_invoice(driver, inv, out_dir)
             except FatalError as e:
@@ -573,6 +598,8 @@ def main():
                 res = process_invoice(driver, inv, out_dir)
             out["results"].append(res)
             log(f"   → {res['status']}: {res.get('message')}")
+            counts[res["status"]] = counts.get(res["status"], 0) + 1
+            progress(done=idx, **counts)
     except FatalError as e:
         fatal = str(e)
     except Exception as e:
@@ -584,6 +611,8 @@ def main():
                 driver.quit()
             except Exception:
                 pass
+        if slot:
+            slot.release()  # nhả chỗ cho lượt kế tiếp trong hàng đợi
 
     if fatal:
         out["message"] = fatal
@@ -595,6 +624,8 @@ def main():
         (out_dir / "results.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
     except Exception as e:
         log(f"⚠️ Không ghi được results.json: {e}")
+    done_counts = {k: sum(1 for r in out["results"] if r.get("status") == k) for k in ("ok", "not_found", "error")}
+    progress(state="looked_up", done=len(out["results"]), current=None, **done_counts)
     emit(out)
 
 

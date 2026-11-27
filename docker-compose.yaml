@@ -17,6 +17,13 @@ services:
       # Bật lại node Execute Command (n8n 2.x tắt mặc định) và cho phép đọc file kết quả
       - NODES_EXCLUDE=[]
       - N8N_RESTRICT_FILE_ACCESS_TO=/data/outputs
+      # Giữ server nhẹ: file đính kèm lưu ra đĩa (không nhét vào database), tự xoá lịch sử chạy cũ
+      - N8N_DEFAULT_BINARY_DATA_MODE=filesystem
+      - EXECUTIONS_DATA_PRUNE=true
+      - EXECUTIONS_DATA_MAX_AGE=${EXECUTIONS_DATA_MAX_AGE:-72}
+      - EXECUTIONS_DATA_PRUNE_MAX_COUNT=2000
+      # Hàng đợi tra cứu: số lượt chạy cùng lúc (mỗi lượt ~1 CPU + 300-400MB RAM), lượt sau tự chờ
+      - LOOKUP_CONCURRENCY=${LOOKUP_CONCURRENCY:-2}
       # Đọc captcha: khai báo key trong file .env (không commit)
       - CAPTCHA_PROVIDER=${CAPTCHA_PROVIDER:-svg}
       - CAPTCHA_FALLBACK=${CAPTCHA_FALLBACK:-none}
