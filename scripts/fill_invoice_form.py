@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import signal
 import sys
 import time
 from datetime import datetime
@@ -63,6 +64,9 @@ OPENAI_PROMPT = (
 
 MAX_RETRIES = int(os.environ.get("MAX_RETRIES", "5"))
 RESULT_TIMEOUT = 30  # giây chờ cổng trả kết quả sau khi bấm Tìm kiếm
+# Giới hạn thời gian 1 lượt (không tính lúc chờ hàng đợi): mặc định 60s/hoá đơn + 10 phút
+JOB_SECONDS_PER_INVOICE = int(os.environ.get("JOB_SECONDS_PER_INVOICE", "60"))
+JOB_EXTRA_SECONDS = int(os.environ.get("JOB_EXTRA_SECONDS", "600"))
 
 TEXT_NOT_FOUND = "Không tồn tại hóa đơn"
 TEXT_FOUND = "Tồn tại hóa đơn"  # chữ T hoa -> không khớp với "Không tồn tại"
@@ -74,6 +78,27 @@ def log(msg):
 
 class FatalError(Exception):
     """Lỗi làm cho việc tra cứu các hoá đơn tiếp theo là vô nghĩa."""
+
+
+class JobAborted(BaseException):
+    """Lượt bị dừng từ bên ngoài (Stop trên n8n, restart, kill) hoặc quá thời gian.
+    Kế thừa BaseException để không bị các khối `except Exception` nuốt mất -> luôn chạy tới `finally`."""
+
+
+_ABORTING = {"reason": None}
+
+
+def _install_abort_handlers():
+    """SIGTERM/SIGINT/SIGHUP mặc định giết Python ngay, bỏ qua `finally` -> Chromium mồ côi.
+    Chuyển thành exception để dọn dẹp (đóng trình duyệt, nhả hàng đợi, ghi trạng thái) rồi mới thoát."""
+    def handler(signum, _frame):
+        if _ABORTING["reason"]:
+            return  # đang dọn dẹp, bỏ qua tín hiệu lặp lại
+        _ABORTING["reason"] = ("Quá thời gian cho phép" if signum == signal.SIGALRM
+                               else f"Bị dừng từ bên ngoài ({signal.Signals(signum).name})")
+        raise JobAborted(_ABORTING["reason"])
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGALRM):
+        signal.signal(sig, handler)
 
 
 # ===== INPUT / OUTPUT =====
@@ -550,10 +575,24 @@ def main():
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    _install_abort_handlers()
     # Hàng đợi: tối đa LOOKUP_CONCURRENCY lượt tra cứu chạy cùng lúc, lượt sau chờ tới lượt
-    slot = jobs.acquire_slot(job_id, log) if job_id else None
+    try:
+        slot = jobs.acquire_slot(job_id, log) if job_id else None
+    except JobAborted as e:
+        progress(state="failed", message=f"{e} khi đang chờ trong hàng đợi")
+        out.update(status="error", message=str(e))
+        emit(out)
+        sys.exit(1)
     counts = {"ok": 0, "not_found": 0, "error": 0}
     progress(state="running", total=len(invoices), done=0, startedAt=time.time(), position=None, **counts)
+    limit = JOB_SECONDS_PER_INVOICE * len(invoices) + JOB_EXTRA_SECONDS
+    signal.alarm(limit)  # hết giờ -> JobAborted -> dừng gọn, vẫn trả kết quả các hoá đơn đã tra
+    log(f"⏱️ Giới hạn thời gian lượt này: {limit // 60} phút {limit % 60} giây")
+    try:
+        jobs.reap_orphan_browsers()  # dọn trình duyệt mồ côi của các lượt chết trước đó (không đụng lượt đang chạy)
+    except Exception as e:
+        log(f"⚠️ Không dọn được trình duyệt mồ côi: {e}")
 
     try:
         check_captcha_provider()
@@ -602,10 +641,14 @@ def main():
             progress(done=idx, **counts)
     except FatalError as e:
         fatal = str(e)
+    except JobAborted as e:
+        fatal = str(e)
+        log(f"🛑 {fatal} -> dừng, đóng trình duyệt")
     except Exception as e:
         fatal = f"{type(e).__name__}: {e}"
         log(f"🛑 {fatal}")
     finally:
+        signal.alarm(0)
         if driver:
             try:
                 driver.quit()
@@ -614,6 +657,13 @@ def main():
         if slot:
             slot.release()  # nhả chỗ cho lượt kế tiếp trong hàng đợi
 
+    # Hoá đơn chưa kịp tra (quá giờ / bị dừng) vẫn ghi vào kết quả để bảng tổng hợp đủ dòng
+    for inv in invoices[len(out["results"]):]:
+        out["results"].append({
+            "invoice": str(inv.get("invoiceNumber", "")), "invoiceCode": str(inv.get("invoiceCode", "")),
+            "taxId": str(inv.get("taxId", "")), "status": "error",
+            "message": f"Chưa tra cứu: {fatal or 'lượt bị dừng'}", "path": None, "screenshot": None,
+        })
     if fatal:
         out["message"] = fatal
     # Chỉ coi là lỗi toàn cục khi không có ảnh nào để đưa vào PDF
@@ -625,8 +675,15 @@ def main():
     except Exception as e:
         log(f"⚠️ Không ghi được results.json: {e}")
     done_counts = {k: sum(1 for r in out["results"] if r.get("status") == k) for k in ("ok", "not_found", "error")}
-    progress(state="looked_up", done=len(out["results"]), current=None, **done_counts)
+    stopped = _ABORTING["reason"] and _ABORTING["reason"].startswith("Bị dừng")
+    if stopped:  # n8n đang dừng lượt này -> sẽ không có bước PDF/email nữa
+        progress(state="failed", current=None, message=f"{_ABORTING['reason']} sau {len(out['results'])} hoá đơn",
+                 **done_counts)
+    else:  # bình thường hoặc quá giờ -> vẫn tạo PDF với các hoá đơn đã tra
+        progress(state="looked_up", done=len(out["results"]), current=None, **done_counts)
     emit(out)
+    if stopped:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

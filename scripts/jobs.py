@@ -13,12 +13,15 @@ CLI (gọi từ n8n):
   python3 jobs.py show   <id>                      in trạng thái (JSON)
   python3 jobs.py sweep                            dọn file cũ
   python3 jobs.py queue                            tình trạng hệ thống: số lượt đang chạy / đang chờ
+  python3 jobs.py reap                             diệt chromedriver/chromium mồ côi
 """
 import fcntl
+import glob
 import json
 import os
 import re
 import shutil
+import signal
 import sys
 import time
 from pathlib import Path
@@ -31,7 +34,9 @@ CONCURRENCY = max(1, int(os.environ.get("LOOKUP_CONCURRENCY", "2")))
 JOB_KEEP_HOURS = float(os.environ.get("JOB_KEEP_HOURS", "24"))      # dữ liệu job bị bỏ dở
 STATUS_KEEP_DAYS = float(os.environ.get("STATUS_KEEP_DAYS", "7"))  # file trạng thái
 
-ACTIVE_STATES = {"received", "queued", "running", "pdf", "sending"}
+ACTIVE_STATES = {"received", "queued", "running", "looked_up", "pdf", "sending"}
+STALE_SECONDS = int(os.environ.get("JOB_STALE_SECONDS", "600"))  # không cập nhật quá lâu -> coi như đã chết
+BROWSER_EXES = {"chromedriver", "chromium", "chromium-browser", "chrome", "chrome_crashpad_handler"}
 
 
 def safe_id(job_id):
@@ -115,7 +120,8 @@ def queue_position(job_id):
             st = json.loads(p.read_text(encoding="utf-8"))
         except Exception:
             continue
-        if st.get("state") == "queued" and st.get("created", 0) < created:
+        if st.get("state") == "queued" and st.get("created", 0) < created \
+                and time.time() - st.get("updated", 0) <= STALE_SECONDS:
             ahead += 1
     return ahead + 1
 
@@ -129,8 +135,8 @@ def acquire_slot(job_id, log=lambda m: None, poll=3):
     last = None
     while True:
         pos = queue_position(job_id)
+        write_status(job_id, state="queued", position=pos)  # cập nhật đều để không bị coi là lượt chết
         if pos != last:
-            write_status(job_id, state="queued", position=pos)
             log(f"⏳ Đang chờ trong hàng đợi, vị trí {pos}")
             last = pos
         time.sleep(poll)
@@ -139,11 +145,95 @@ def acquire_slot(job_id, log=lambda m: None, poll=3):
             return slot
 
 
+# ---------- tiến trình trình duyệt mồ côi ----------
+def _procs():
+    """{pid: (ppid, tên file chạy, cmdline)} – chỉ Linux (/proc)."""
+    out = {}
+    for d in glob.glob("/proc/[0-9]*"):
+        try:
+            pid = int(d.rsplit("/", 1)[1])
+            stat = open(f"{d}/stat").read()
+            ppid = int(stat[stat.rindex(")") + 2:].split()[1])
+            argv = open(f"{d}/cmdline", "rb").read().split(b"\0")
+            exe = os.path.basename(argv[0].decode(errors="ignore")) if argv and argv[0] else ""
+            out[pid] = (ppid, exe, b" ".join(argv).decode(errors="ignore"))
+        except Exception:
+            continue
+    return out
+
+
+def _all_slots_free():
+    """True nếu không lượt tra cứu nào đang giữ chỗ trong hàng đợi."""
+    held = []
+    try:
+        for n in range(CONCURRENCY):
+            SLOTS_DIR.mkdir(parents=True, exist_ok=True)
+            fh = open(SLOTS_DIR / f"slot{n}.lock", "w")
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held.append(fh)
+            except OSError:
+                fh.close()
+                return False
+        return True
+    finally:
+        for fh in held:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+            fh.close()
+
+
+def reap_orphan_browsers():
+    """Diệt chromedriver/chromium bị bỏ lại khi lượt tra cứu chết bất thường (cha đã chết -> ppid = 1).
+    Nhận diện theo tên file chạy (argv[0]), không theo cả dòng lệnh, để không diệt nhầm shell/process khác."""
+    if not os.path.isdir("/proc"):
+        return 0
+    procs = _procs()
+    children = {}
+    for pid, (ppid, _, _) in procs.items():
+        children.setdefault(ppid, []).append(pid)
+    victims = set()
+    idle = _all_slots_free()
+    for pid, (ppid, exe, _) in procs.items():
+        if exe not in BROWSER_EXES:
+            continue
+        # Không lượt nào chạy -> mọi tiến trình trình duyệt đều là rác.
+        # Đang có lượt chạy -> chỉ diệt chromedriver/chromium mồ côi (ppid=1); crashpad luôn có ppid=1
+        # kể cả khi khoẻ (Chromium tự tách ra) nên để yên, dọn lúc rảnh.
+        if idle or (ppid == 1 and exe != "chrome_crashpad_handler"):
+            stack = [pid]
+            while stack:  # cả cây tiến trình con
+                cur = stack.pop()
+                if cur not in victims:
+                    victims.add(cur)
+                    stack.extend(children.get(cur, []))
+    for pid in victims:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    # Thư mục profile tạm của Chromium không còn tiến trình nào dùng
+    if victims:
+        time.sleep(0.5)
+    live = " ".join(c for _, _, c in _procs().values())
+    for d in glob.glob("/tmp/.org.chromium.Chromium.scoped_dir.*"):
+        if d not in live:
+            shutil.rmtree(d, ignore_errors=True)
+    return len(victims)
+
+
+def mark_stale(st):
+    """Lượt đang dở mà quá STALE_SECONDS không cập nhật -> báo bị dừng bất thường."""
+    if st and st.get("state") in ACTIVE_STATES and time.time() - st.get("updated", 0) > STALE_SECONDS:
+        st = dict(st, state="failed", stale=True,
+                  message="Lượt tra cứu bị dừng bất thường (không có cập nhật). Vui lòng gửi lại file.")
+    return st
+
+
 # ---------- dọn dẹp ----------
 def sweep():
     """Xoá dữ liệu cũ: job bị bỏ dở, file trạng thái cũ, file tạm Excel, thư mục kiểu cũ."""
     now = time.time()
-    removed = 0
+    removed = reap_orphan_browsers()
     if JOBS_DIR.exists():
         for d in JOBS_DIR.iterdir():
             if d.is_dir() and not d.name.startswith("_") and now - d.stat().st_mtime > JOB_KEEP_HOURS * 3600:
@@ -179,7 +269,7 @@ def queue_summary():
                 st = json.loads(p.read_text(encoding="utf-8"))
             except Exception:
                 continue
-            if now - st.get("updated", 0) > 3600:  # lượt treo/bỏ dở không tính
+            if now - st.get("updated", 0) > STALE_SECONDS:  # lượt chết/bỏ dở không tính
                 continue
             state = st.get("state")
             if state == "running":
@@ -216,9 +306,11 @@ def main(argv):
     elif cmd == "finish":
         st = finish(args[0], args[1], args[2] if len(args) > 2 else None)
     elif cmd == "show":
-        st = read_status(args[0]) or {"id": safe_id(args[0]), "state": "unknown"}
+        st = mark_stale(read_status(args[0])) or {"id": safe_id(args[0]), "state": "unknown"}
         if st.get("state") == "queued":
             st["position"] = queue_position(args[0])
+    elif cmd == "reap":
+        st = {"killed": reap_orphan_browsers()}
     elif cmd == "queue":
         st = queue_summary()
     elif cmd == "sweep":
