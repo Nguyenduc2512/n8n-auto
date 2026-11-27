@@ -55,7 +55,7 @@ def parse_code(v):
 
 def parse_number(v):
     if isinstance(v, (int, float)) and not isinstance(v, bool):
-        return str(int(v)) if float(v).is_integer() and v > 0 else None
+        return str(int(v)) if float(v).is_integer() and 0 < v < 10 ** 8 else None
     s = cell_text(v)
     s = re.sub(r"^(so|số|no\.?|#)\s*[:.]?\s*", "", s, flags=re.I).strip()
     return s if NUMBER_RE.match(s) and int(s) > 0 else None
@@ -156,7 +156,7 @@ def content_ratio(grid, start, col, field, limit=300):
 
 def detect_columns(grid):
     """Trả về (header_row_index | -1, {field: col}, {field: header_text})."""
-    best = (-1, 0, {}, {}, 0)  # (header_row, so_dong_tieu_de, cols, labels, score)
+    best = (-1, 0, {}, {}, 0, [])  # (header_row, so_dong_tieu_de, cols, labels, score, texts)
     width = max((len(r) for r in grid), default=0)
 
     def row_texts(r):
@@ -168,8 +168,9 @@ def detect_columns(grid):
     def score_texts(texts):
         cols, labels, total = {}, {}, 0
         for field in FIELDS:
-            scored = sorted(((header_score(field, t), c) for c, t in enumerate(texts) if c not in cols.values()),
-                            reverse=True)
+            # hoà điểm -> lấy cột bên trái (vd "Số HĐ" đứng trước "Số HĐ xác thực")
+            scored = sorted(((-header_score(field, t), c) for c, t in enumerate(texts) if c not in cols.values()))
+            scored = [(-s, c) for s, c in scored]
             if scored and scored[0][0] >= 40:
                 cols[field], labels[field] = scored[0][1], texts[scored[0][1]]
                 total += scored[0][0]
@@ -191,8 +192,8 @@ def detect_columns(grid):
             found = sum(1 for f in REQUIRED if f in cols)
             adj = total - (10 if span == 2 else 0)  # hoà điểm -> ưu tiên tiêu đề 1 dòng
             if found >= 2 and adj > best[4]:
-                best = (h, span, cols, labels, adj)
-    header, span, cols, labels, _ = best
+                best = (h, span, cols, labels, adj, texts)
+    header, span, cols, labels, _, header_texts = best
     start = header + span if header >= 0 else 0
 
     # bỏ dòng đánh số cột: (1) (2) (3)... hoặc 1 2 3 ...
@@ -214,7 +215,8 @@ def detect_columns(grid):
                 continue
             ratio = content_ratio(grid, start, c, field)
             if ratio >= 0.6:
-                candidates.append((ratio + header_score(field, labels.get(field, "")) / 1000, c))
+                own = header_texts[c] if c < len(header_texts) else ""
+                candidates.append((ratio + max(0, header_score(field, own)) / 1000, c))
         if field == "number":  # loại cột STT (1,2,3,... liên tiếp)
             candidates = [x for x in candidates if not _looks_like_index(grid, start, x[1])]
         if field == "amount":  # tiền thường là số lớn nhất, nhiều giá trị khác nhau
@@ -222,7 +224,9 @@ def detect_columns(grid):
                           if c != cols.get("tax") and not _looks_like_index(grid, start, c)]
         if candidates:
             cols[field] = max(candidates)[1]
-            labels[field] = labels.get(field) or f"(đoán theo dữ liệu, cột {openpyxl.utils.get_column_letter(cols[field] + 1)})"
+            own = header_texts[cols[field]] if cols[field] < len(header_texts) else ""
+            labels[field] = own if header_score(field, own) > 0 else \
+                f"(đoán theo dữ liệu, cột {openpyxl.utils.get_column_letter(cols[field] + 1)})"
         else:
             cols.pop(field, None)
     return header, start, cols, labels
