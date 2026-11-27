@@ -12,6 +12,7 @@ CLI (gọi từ n8n):
   python3 jobs.py finish <id> <done|failed> [msg]  kết thúc + xoá dữ liệu của job
   python3 jobs.py show   <id>                      in trạng thái (JSON)
   python3 jobs.py sweep                            dọn file cũ
+  python3 jobs.py queue                            tình trạng hệ thống: số lượt đang chạy / đang chờ
 """
 import fcntl
 import json
@@ -168,6 +169,28 @@ def sweep():
     return removed
 
 
+def queue_summary():
+    """Số lượt đang tra cứu / đang chờ (chỉ đếm, không lộ thông tin từng lượt)."""
+    now = time.time()
+    running = queued = processing = 0
+    if STATUS_DIR.exists():
+        for p in STATUS_DIR.glob("*.json"):
+            try:
+                st = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if now - st.get("updated", 0) > 3600:  # lượt treo/bỏ dở không tính
+                continue
+            state = st.get("state")
+            if state == "running":
+                running += 1
+            elif state == "queued":
+                queued += 1
+            elif state in ("received", "looked_up", "pdf", "sending"):
+                processing += 1
+    return {"concurrency": CONCURRENCY, "running": running, "queued": queued, "processing": processing}
+
+
 def finish(job_id, state, message=None):
     st = write_status(job_id, state=state, message=message, finished=time.time())
     shutil.rmtree(job_dir(job_id), ignore_errors=True)
@@ -196,6 +219,8 @@ def main(argv):
         st = read_status(args[0]) or {"id": safe_id(args[0]), "state": "unknown"}
         if st.get("state") == "queued":
             st["position"] = queue_position(args[0])
+    elif cmd == "queue":
+        st = queue_summary()
     elif cmd == "sweep":
         st = {"removed": sweep()}
     else:
