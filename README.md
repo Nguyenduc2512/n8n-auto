@@ -4,7 +4,10 @@ Tải bảng kê hoá đơn (.xlsx) lên một trang form → hệ thống tra c
 [hoadondientu.gdt.gov.vn](https://hoadondientu.gdt.gov.vn) → gửi kết quả về email dưới dạng 2 file PDF:
 
 - `<tên file>_KetQuaTraCuu_<thời gian>.pdf` – bảng tổng hợp (Tồn tại / Không tồn tại / Lỗi) + các dòng Excel bị bỏ qua
-- `<tên file>_AnhTraCuu_<thời gian>.pdf` – ảnh chụp kết quả, 3 ảnh / trang (tự tách nhiều email nếu > 15 MB)
+- `<tên file>_AnhTraCuu_<thời gian>.pdf` – ảnh chụp kết quả, 3 ảnh / trang
+
+Mỗi file PDF luôn **dưới 10 MB** (file lớn được tách thành `_p1`, `_p2`, …) và tất cả được gửi
+**trong 1 email**. Chỉ khi tổng dung lượng vượt `MAIL_MAX_MB` (mặc định 18 MB, phù hợp Gmail) mới chia thêm email.
 
 Tốc độ khoảng 3–4 giây / hoá đơn. Captcha được tự giải (không cần dịch vụ ngoài, không tốn phí).
 

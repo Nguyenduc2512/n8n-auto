@@ -1,6 +1,6 @@
 {
   "id": "AutoFillFormMail1",
-  "versionId": "63b3e7cb-4303-45bb-9b36-f78142b19edc",
+  "versionId": "17e2f4d2-0e70-42c6-8624-3d071a3a6297",
   "name": "Tra cứu HĐ - Form upload + Email",
   "nodes": [
     {
@@ -155,7 +155,7 @@
           },
           "conditions": [
             {
-              "id": "32b4c0c1-3b48-4e21-90a3-4553b1417ecb",
+              "id": "181fb33a-98f8-4805-bf85-b946c4cbf000",
               "leftValue": "={{ $json.status }}",
               "rightValue": "error",
               "operator": {
@@ -214,11 +214,11 @@
           "name": "SMTP gửi kết quả"
         }
       },
-      "webhookId": "fa522352-6f24-43d4-b238-b252d2b928ab"
+      "webhookId": "46928058-37f9-48be-98ca-9f43285f314d"
     },
     {
       "parameters": {
-        "jsCode": "// Như bản Drive, nhưng tách file ảnh thành phần <= 15MB để vừa giới hạn đính kèm email (Gmail: 25MB sau mã hoá)\nconst d = $json;\n// Không truyền danh sách kết quả qua lệnh (quá dài với file lớn): script PDF tự đọc results.json trong thư mục\nconst payload = Buffer.from(JSON.stringify({\n  folder: d.folderPath || `/data/outputs/${d.folder}`,\n  newName: d.newName,\n  skipped: (d.skipped || []).slice(0, 300),\n  warnings: d.warnings || [],\n  maxPartMB: 15,\n})).toString('base64');\nreturn [{ json: { cmd: `echo '${payload}' | python3 -u /data/scripts/generate_invoice_pdf.py` } }];\n"
+        "jsCode": "// Tạo PDF, tách mỗi file < 10MB để gửi kèm email\nconst d = $json;\n// Không truyền danh sách kết quả qua lệnh (quá dài với file lớn): script PDF tự đọc results.json trong thư mục\nconst payload = Buffer.from(JSON.stringify({\n  folder: d.folderPath || `/data/outputs/${d.folder}`,\n  newName: d.newName,\n  skipped: (d.skipped || []).slice(0, 300),\n  warnings: d.warnings || [],\n  maxPartMB: 9.5,  // mỗi file PDF < 10MB\n})).toString('base64');\nreturn [{ json: { cmd: `echo '${payload}' | python3 -u /data/scripts/generate_invoice_pdf.py` } }];\n"
       },
       "id": "bf018c14-421e-5554-aff5-053d5a057377",
       "name": "Make data to PY create PDF",
@@ -272,7 +272,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Gom file PDF thành email: email 1 = bảng kết quả + phần ảnh 1; mỗi phần ảnh còn lại 1 email\nconst files = $input.all();  // từ Read/Write Files (thứ tự như Parse PDF output)\nconst meta = $('Parse PDF output').all().map(i => i.json);\nconst to = $('Prepare Excel').first().json.email;\nconst info = meta[0];\nconst c = info.counts || {};\nconst esc = s => String(s ?? '').replace(/[&<>\"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[ch]));\n\nconst summary = files.find((f, i) => meta[i].kind === 'summary');\nconst parts = files.map((f, i) => ({ f, m: meta[i] })).filter(x => x.m.kind === 'screenshots');\nconst groups = parts.length ? parts.map((p, i) => (i === 0 && summary ? [summary, p.f] : [p.f]))\n                            : (summary ? [[summary]] : []);\n\nconst skipped = info.skipped || [];\nconst notes = [...(info.warnings || []), ...(info.warning ? [info.warning] : [])];\nconst bodyHead = `\n  <p>Kết quả tra cứu hoá đơn cho file <b>${esc(info.fileName)}</b>:</p>\n  <ul>\n    <li>Tồn tại: <b style=\"color:#16803d\">${c.ok || 0}</b></li>\n    <li>Không tồn tại: <b style=\"color:#b45309\">${c.not_found || 0}</b></li>\n    <li>Lỗi: <b style=\"color:#b91c1c\">${c.error || 0}</b></li>\n    ${skipped.length ? `<li>Dòng Excel bị bỏ qua: <b>${skipped.length}</b> (xem cuối file Kết quả tra cứu)</li>` : ''}\n  </ul>\n  ${notes.length ? `<p>Lưu ý:<br>${notes.map(esc).join('<br>')}</p>` : ''}`;\n\nreturn groups.map((g, i) => {\n  const binary = {};\n  g.forEach((f, j) => { binary[`att_${j}`] = f.binary.data; });\n  const partNote = groups.length > 1 ? ` (phần ${i + 1}/${groups.length})` : '';\n  return { json: {\n    to,\n    subject: `Kết quả tra cứu hoá đơn - ${info.fileName}${partNote}`,\n    html: (i === 0 ? bodyHead : `<p>File ảnh tra cứu tiếp theo cho <b>${esc(info.fileName)}</b>.</p>`)\n      + `<p>Đính kèm: ${g.map(f => esc(f.binary.data.fileName)).join(', ')}</p>`,\n    attachments: Object.keys(binary).join(','),\n  }, binary };\n});\n"
+        "jsCode": "// Gửi TẤT CẢ file PDF (mỗi file < 10MB) trong 1 email.\n// Chỉ khi tổng dung lượng vượt MAIL_MAX_MB (mặc định 18MB ~ giới hạn 25MB của Gmail sau mã hoá)\n// mới chia sang email tiếp theo, để mail không bị máy chủ từ chối.\nconst files = $input.all();                                   // từ Read PDF files (cùng thứ tự Parse PDF output)\nconst meta = $('Parse PDF output').all().map(i => i.json);\nconst to = $('Prepare Excel').first().json.email;\nconst info = meta[0];\nconst c = info.counts || {};\nconst maxBytes = Number($env.MAIL_MAX_MB || 18) * 1024 * 1024;\nconst esc = s => String(s ?? '').replace(/[&<>\"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[ch]));\nconst mb = b => (b / 1024 / 1024).toFixed(1) + ' MB';\n\n// Bảng kết quả trước, ảnh sau; xếp lần lượt vào email cho tới khi chạm giới hạn\nconst order = files.map((f, i) => ({ f, m: meta[i] }))\n  .sort((a, b) => (a.m.kind === 'summary' ? 0 : 1) - (b.m.kind === 'summary' ? 0 : 1));\nconst groups = [];\nlet cur = [], size = 0;\nfor (const x of order) {\n  const b = x.m.bytes || 0;\n  if (cur.length && size + b > maxBytes) { groups.push(cur); cur = []; size = 0; }\n  cur.push(x); size += b;\n}\nif (cur.length) groups.push(cur);\n\nconst skipped = info.skipped || [];\nconst notes = [...(info.warnings || []), ...(info.warning ? [info.warning] : [])];\nconst head = `\n  <p>Kết quả tra cứu hoá đơn cho file <b>${esc(info.fileName)}</b>:</p>\n  <ul>\n    <li>Tồn tại: <b style=\"color:#16803d\">${c.ok || 0}</b></li>\n    <li>Không tồn tại: <b style=\"color:#b45309\">${c.not_found || 0}</b></li>\n    <li>Lỗi: <b style=\"color:#b91c1c\">${c.error || 0}</b></li>\n    ${skipped.length ? `<li>Dòng Excel bị bỏ qua: <b>${skipped.length}</b> (xem cuối file Kết quả tra cứu)</li>` : ''}\n  </ul>\n  ${notes.length ? `<p>Lưu ý:<br>${notes.map(esc).join('<br>')}</p>` : ''}`;\n\nreturn groups.map((g, i) => {\n  const binary = {};\n  g.forEach((x, j) => { binary[`att_${j}`] = x.f.binary.data; });\n  const partNote = groups.length > 1 ? ` (email ${i + 1}/${groups.length})` : '';\n  const list = g.map(x => `<li>${esc(x.m.filename)} – ${mb(x.m.bytes || 0)}</li>`).join('');\n  return { json: {\n    to,\n    subject: `Kết quả tra cứu hoá đơn - ${info.fileName}${partNote}`,\n    html: (i === 0 ? head : `<p>Các file tiếp theo cho <b>${esc(info.fileName)}</b>.</p>`)\n      + `<p>Đính kèm ${g.length} file:</p><ul>${list}</ul>`\n      + (groups.length > 1 ? `<p><i>Tổng dung lượng vượt giới hạn 1 email nên kết quả được gửi thành ${groups.length} email.</i></p>` : ''),\n    attachments: Object.keys(binary).join(','),\n  }, binary };\n});\n"
       },
       "id": "8cd92b8e-e988-5619-b0ea-1dc5685e394e",
       "name": "Build emails",
@@ -309,7 +309,7 @@
           "name": "SMTP gửi kết quả"
         }
       },
-      "webhookId": "de6fed42-885c-4609-a2f0-da6d335d5a9f"
+      "webhookId": "286911d0-b3fc-4384-b059-25f6e219667d"
     }
   ],
   "pinData": {},

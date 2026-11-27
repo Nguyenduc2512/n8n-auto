@@ -25,6 +25,8 @@ services:
       - OPENAI_REASONING_EFFORT=${OPENAI_REASONING_EFFORT:-low}
       # Người gửi email kết quả (workflow form upload)
       - MAIL_FROM=${MAIL_FROM}
+      # Tổng dung lượng file tối đa trong 1 email (MB). Gmail: 18 (giới hạn 25MB sau mã hoá)
+      - MAIL_MAX_MB=${MAIL_MAX_MB:-18}
     volumes:
       - ./.n8n:/home/node/.n8n
       - ./scripts:/data/scripts

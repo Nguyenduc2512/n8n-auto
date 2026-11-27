@@ -110,6 +110,29 @@ class PdfWriter:
         self.pages += 1
 
 
+def write_parts(pages, base, max_bytes):
+    """Ghi các trang vào 1 hoặc nhiều file <= max_bytes (0 = không giới hạn).
+    Trước khi thêm trang, ước lượng dung lượng trang tới bằng trang lớn nhất đã gặp để không vượt giới hạn."""
+    parts = [PdfWriter(str(base))]
+    size, biggest = 0, 0
+    for page in pages:
+        cur = parts[-1]
+        if max_bytes and cur.pages and size + biggest * 1.1 > max_bytes:
+            cur = PdfWriter(str(base.with_name(f"{base.stem}_p{len(parts) + 1}.pdf")))
+            parts.append(cur)
+            size = 0
+        cur.add(page)
+        new_size = Path(cur.path).stat().st_size
+        biggest = max(biggest, new_size - size)
+        size = new_size
+    if len(parts) > 1:  # đổi tên phần 1 cho đồng bộ: _p1, _p2, ...
+        first = base.with_name(f"{base.stem}_p1.pdf")
+        base.rename(first)
+        parts[0].path = str(first)
+    return [{"part": i, "parts": len(parts), "filename": Path(w.path).name, "path": w.path,
+             "pages": w.pages, "bytes": Path(w.path).stat().st_size} for i, w in enumerate(parts, 1)]
+
+
 def summary_pages(title, results, skipped=(), warnings=()):
     """Trang tổng hợp: tiêu đề, thống kê và bảng danh sách hoá đơn."""
     counts = {k: sum(1 for r in results if r.get("status") == k) for k in STATUS_LABEL}
@@ -245,34 +268,18 @@ def main():
         fail(f"Không có ảnh nào trong {folder}")
 
     files = []
+    # maxPartMB: mỗi file PDF không vượt quá dung lượng này (để gửi kèm email)
+    max_bytes = float(data.get("maxPartMB") or 0) * 1024 * 1024
     try:
-        summary = PdfWriter(str(summary_file))
-        for page in summary_pages(new_name, results or [r for _, r in entries],
-                                  data.get("skipped") or [], data.get("warnings") or []):
-            summary.add(page)
-        files.append({"kind": "summary", "filename": summary_file.name, "path": str(summary_file),
-                      "pages": summary.pages})
+        summary_iter = summary_pages(new_name, results or [r for _, r in entries],
+                                     data.get("skipped") or [], data.get("warnings") or [])
+        files += [{"kind": "summary", **f} for f in write_parts(summary_iter, summary_file, max_bytes)]
         if entries:
-            # maxPartMB: tách file ảnh thành nhiều phần (để vừa giới hạn đính kèm email)
-            max_bytes = float(data.get("maxPartMB") or 0) * 1024 * 1024
-            parts = [PdfWriter(str(images_file))]
-            for page in image_pages([p for p, _ in entries]):
-                cur = parts[-1]
-                if max_bytes and cur.pages and Path(cur.path).stat().st_size >= max_bytes:
-                    cur = PdfWriter(str(images_file.with_name(f"{images_file.stem}_p{len(parts) + 1}.pdf")))
-                    parts.append(cur)
-                cur.add(page)
-            if len(parts) > 1:  # đổi tên phần 1 cho đồng bộ
-                first = images_file.with_name(f"{images_file.stem}_p1.pdf")
-                images_file.rename(first)
-                parts[0].path = str(first)
-            for i, part in enumerate(parts, 1):
-                files.insert(i - 1, {"kind": "screenshots", "part": i, "parts": len(parts),
-                                     "filename": Path(part.path).name, "path": part.path, "pages": part.pages})
+            files += [{"kind": "screenshots", **f}
+                      for f in write_parts(image_pages([p for p, _ in entries]), images_file, max_bytes)]
     except Exception as e:
-        for f in folder.glob(f"{images_file.stem}*.pdf"):
+        for f in list(folder.glob(f"{images_file.stem}*.pdf")) + list(folder.glob(f"{summary_file.stem}*.pdf")):
             f.unlink(missing_ok=True)
-        summary_file.unlink(missing_ok=True)
         fail(f"Lỗi tạo PDF: {type(e).__name__}: {e}")
 
     print(json.dumps({"files": files, "filename": files[0]["filename"], "path": files[0]["path"]},
