@@ -24,6 +24,8 @@ services:
       - EXECUTIONS_DATA_PRUNE_MAX_COUNT=2000
       # Hàng đợi tra cứu: số lượt chạy cùng lúc (mỗi lượt ~1 CPU + 300-400MB RAM), lượt sau tự chờ
       - LOOKUP_CONCURRENCY=${LOOKUP_CONCURRENCY:-2}
+      # Mã truy cập trang tra cứu (để trống = không yêu cầu mã)
+      - ACCESS_KEY=${ACCESS_KEY:-}
       # Đọc captcha: khai báo key trong file .env (không commit)
       - CAPTCHA_PROVIDER=${CAPTCHA_PROVIDER:-svg}
       - CAPTCHA_FALLBACK=${CAPTCHA_FALLBACK:-none}

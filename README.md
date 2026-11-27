@@ -51,6 +51,10 @@ Sau đó mở `http://<server>:5678`:
 
 Trang tra cứu: `http://<server>:5678/webhook/tra-cuu-hoa-don`
 
+**Mã truy cập:** đặt `ACCESS_KEY=<mã>` trong `.env` rồi `docker compose up -d`. Người dùng phải nhập đúng mã mới
+tải file lên / xem tiến độ được (kiểm tra ở phía server). Đổi mã = sửa `.env` + `docker compose up -d`.
+Để trống `ACCESS_KEY` thì ai có link cũng dùng được.
+
 ## Cloudflare Tunnel (đưa trang tra cứu ra internet)
 
 `docker-compose.yaml` có sẵn service `cloudflared`, chỉ chạy khi `.env` có `COMPOSE_PROFILES=tunnel`.
