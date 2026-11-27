@@ -5,3 +5,9 @@ package-lock.json
 *.lock
 .n8n
 .DS_Store
+# Kết quả tra cứu (ảnh, PDF) và file tạm
+outputs/
+# Database rời không dùng
+/database.sqlite
+__pycache__/
+*.pyc

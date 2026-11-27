@@ -1,0 +1,49 @@
+# Tra cứu hoá đơn điện tử (n8n + Selenium)
+
+Tải bảng kê hoá đơn (.xlsx) lên một trang form → hệ thống tra cứu từng hoá đơn trên
+[hoadondientu.gdt.gov.vn](https://hoadondientu.gdt.gov.vn) → gửi kết quả về email dưới dạng 2 file PDF:
+
+- `<tên file>_KetQuaTraCuu_<thời gian>.pdf` – bảng tổng hợp (Tồn tại / Không tồn tại / Lỗi) + các dòng Excel bị bỏ qua
+- `<tên file>_AnhTraCuu_<thời gian>.pdf` – ảnh chụp kết quả, 3 ảnh / trang (tự tách nhiều email nếu > 15 MB)
+
+Tốc độ khoảng 3–4 giây / hoá đơn. Captcha được tự giải (không cần dịch vụ ngoài, không tốn phí).
+
+## Cấu trúc
+
+| Đường dẫn | Vai trò |
+|---|---|
+| `N8N-Form-Email.json` | Workflow n8n duy nhất: Form upload → tra cứu → PDF → email |
+| `scripts/parse_invoice_excel.py` | Đọc Excel linh hoạt: mọi sheet, tự tìm dòng tiêu đề và cột, ô gộp, lọc dòng rác |
+| `scripts/fill_invoice_form.py` | Tra cứu bằng Chromium headless, tự giải captcha, chụp màn hình |
+| `scripts/captcha_svg_solver.py` + `captcha_templates.json` | Bộ giải captcha SVG của cổng thuế |
+| `scripts/generate_invoice_pdf.py` | Tạo 2 file PDF kết quả |
+| `scripts/probe_captcha.py` | Thu mẫu captcha (dùng khi cổng thuế đổi font captcha) |
+| `Dockerfile`, `docker-compose.yaml` | n8n 1.123.5 + Python, Chromium, font tiếng Việt |
+
+## Deploy
+
+```bash
+git clone git@github.com:Nguyenduc2512/n8n-auto.git && cd n8n-auto
+cp .env.example .env          # điền N8N_ENCRYPTION_KEY, MAIL_FROM
+docker compose up -d --build
+```
+
+Sau đó mở `http://<server>:5678`:
+
+1. Tạo tài khoản owner (lần đầu).
+2. **Workflows → Import from File** → chọn `N8N-Form-Email.json`.
+   (Import trong giao diện, không dùng `n8n import:workflow` – bản 1.123 sẽ không bật được workflow import bằng CLI.)
+3. **Credentials → Add credential → SMTP**. Với Gmail:
+   Host `smtp.gmail.com`, Port `465`, SSL/TLS bật, User = địa chỉ Gmail,
+   Password = [App Password](https://myaccount.google.com/apppasswords) (cần bật xác minh 2 bước).
+4. Mở 2 node **Send result email** và **Send error email** → chọn credential SMTP vừa tạo → **Save**.
+5. Bật **Active** cho workflow.
+
+Form: `http://<server>:5678/form/tra-cuu-hoa-don`
+
+## Lưu ý
+
+- Không xoá/di chuyển thư mục `outputs/<thời gian>/` khi đang có lượt tra cứu chạy.
+- File Excel cần có các cột: Ký hiệu hoá đơn, Số hoá đơn, MST người bán, Giá trị hoá đơn (tên cột linh hoạt).
+- Nếu captcha bị giải sai nhiều (cổng thuế đổi font): chạy
+  `docker compose exec n8n python3 /data/scripts/probe_captcha.py 40` để thu mẫu mới và dựng lại `captcha_templates.json`.

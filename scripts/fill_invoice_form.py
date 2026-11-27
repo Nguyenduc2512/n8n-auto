@@ -1,310 +1,601 @@
-import sys, json, time, base64, io, requests
+"""
+Tra cứu hoá đơn trên https://hoadondientu.gdt.gov.vn và chụp màn hình kết quả.
+
+Input : danh sách hoá đơn dạng JSON, truyền qua `--b64 <base64>` hoặc stdin
+        [{"invoiceNumber": "59", "amount": 17474000, "invoiceCode": "C25THP", "taxId": "0202156257"}, ...]
+Output: đúng 1 dòng JSON trên stdout (mọi log khác ghi ra stderr)
+        {"status": "done"|"error", "folder": "<timestamp>", "folderPath": "...", "message": ..., "results": [...]}
+        results[i].status: "ok" | "not_found" | "error"
+
+Cấu hình qua biến môi trường:
+  CAPTCHA_PROVIDER        "svg" (mặc định, tự giải - miễn phí) | "openai"
+  CAPTCHA_FALLBACK        dự phòng khi tự giải SVG thất bại: "none" (mặc định) | "openai"
+  OPENAI_API_KEY          API key OpenAI (bắt buộc khi CAPTCHA_PROVIDER=openai)
+  OPENAI_MODEL            mặc định "gpt-6.1-sol"
+  OPENAI_REASONING_EFFORT mặc định "low" (low|medium|high...) - đọc captcha không cần suy luận sâu
+  MAX_RETRIES             (mặc định 5) số lần thử cho mỗi hoá đơn
+"""
+import base64
+import io
+import json
+import os
+import re
+import sys
+import time
+from datetime import datetime
 from pathlib import Path
+from urllib.parse import unquote
+
+import requests
+from PIL import Image
 from selenium import webdriver
-from selenium.webdriver.common.by import By
+from selenium.common.exceptions import TimeoutException, WebDriverException
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chrome.service import Service
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
-from PIL import Image, ImageOps, ImageFilter
+from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from captcha_svg_solver import CaptchaUnsolvable, solve_svg, _load as load_svg_templates  # noqa: E402
 
 # ===== CONFIG =====
-CHROME_BIN = "/usr/bin/chromium-browser"
-CHROMEDRIVER_PATH = "/usr/lib/chromium/chromedriver"
-OUTPUT_DIR = Path("/data/outputs")
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+PORTAL_URL = "https://hoadondientu.gdt.gov.vn"
+CHROME_BIN = os.environ.get("CHROME_BIN", "/usr/bin/chromium-browser")
+CHROMEDRIVER_PATH = os.environ.get("CHROMEDRIVER_PATH", "/usr/lib/chromium/chromedriver")
+OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR", "/data/outputs"))
+WINDOW_SIZE = (1920, 1000)
 
-# Anti-Captcha API
-ANTICAPTCHA_API_KEY = "2b4c2dd644eae9861b5c77c662bbc8ff"
-ANTICAPTCHA_CREATE_URL = "https://api.anti-captcha.com/createTask"
-ANTICAPTCHA_RESULT_URL = "https://api.anti-captcha.com/getTaskResult"
+CAPTCHA_PROVIDER = os.environ.get("CAPTCHA_PROVIDER", "svg").strip().lower()
+CAPTCHA_FALLBACK = os.environ.get("CAPTCHA_FALLBACK", "none").strip().lower()
 
-MAX_RETRIES = 5
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-6.1-sol").strip()
+OPENAI_REASONING_EFFORT = os.environ.get("OPENAI_REASONING_EFFORT", "low").strip()
+OPENAI_BASE = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+OPENAI_PROMPT = (
+    "This image is a CAPTCHA from a web form. Read the characters shown in it, left to right. "
+    "Ignore background noise, lines and dots. The characters are uppercase Latin letters and digits only. "
+    "Reply with ONLY those characters, no spaces, no punctuation, no explanation."
+)
 
+MAX_RETRIES = int(os.environ.get("MAX_RETRIES", "5"))
+RESULT_TIMEOUT = 30  # giây chờ cổng trả kết quả sau khi bấm Tìm kiếm
 
-# ===== UTILS =====
-def clear_and_type(element, text):
-    element.click()
-    element.send_keys(Keys.CONTROL + "a")
-    element.send_keys(Keys.BACKSPACE)
-    element.send_keys(str(text))
-
-
-def is_captcha_error_popup(driver):
-    try:
-        popup = driver.find_element(By.CLASS_NAME, "ant-notification-notice-message")
-        return "captcha không đúng" in popup.text.lower()
-    except:
-        return False
+TEXT_NOT_FOUND = "Không tồn tại hóa đơn"
+TEXT_FOUND = "Tồn tại hóa đơn"  # chữ T hoa -> không khớp với "Không tồn tại"
 
 
-def click_reload_captcha_button(driver):
-    try:
-        reload_btn = driver.find_element(By.CSS_SELECTOR, "button.ant-btn-icon-only")
-        reload_btn.click()
-        print("🔁 Reload captcha clicked")
-    except:
-        print("⚠️ Không tìm thấy nút reload captcha")
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
 
 
+class FatalError(Exception):
+    """Lỗi làm cho việc tra cứu các hoá đơn tiếp theo là vô nghĩa."""
+
+
+# ===== INPUT / OUTPUT =====
 def read_invoices():
-    if '--b64' in sys.argv:
-        b64 = sys.argv[sys.argv.index('--b64') + 1]
-        return json.loads(base64.b64decode(b64).decode('utf-8'))
-    return json.load(sys.stdin)
-
-
-def fullpage_screenshot(driver, file_path):
-    import base64
-    driver.set_window_size(1920, 1000)
-    screenshot = driver.execute_cdp_cmd("Page.captureScreenshot", {
-        "fromSurface": True,
-        "captureBeyondViewport": True
-    })
-    with open(file_path, "wb") as f:
-        f.write(base64.b64decode(screenshot['data']))
-
-
-def capture_captcha(driver, invoice_number):
-    img_el = WebDriverWait(driver, 10).until(
-        EC.presence_of_element_located((By.CSS_SELECTOR, 'img[alt="captcha"]'))
-    )
-    captcha_path = OUTPUT_DIR / f"{invoice_number}_captcha.png"
-    img_el.screenshot(str(captcha_path))
-    return Image.open(captcha_path)
-
-
-def preprocess_for_anticaptcha(pil_img):
-    pil_img = pil_img.resize((pil_img.width * 3, pil_img.height * 3), Image.LANCZOS)
-    pil_img = pil_img.convert("L")
-    pil_img = ImageOps.autocontrast(pil_img)
-    pil_img = pil_img.filter(ImageFilter.MedianFilter(size=3))
-    return pil_img
-
-
-def solve_captcha_anticaptcha(pil_img):
-    buf = io.BytesIO()
-    pil_img.save(buf, format="PNG")
-    encoded_image = base64.b64encode(buf.getvalue()).decode("utf-8")
-
-    create_payload = {
-        "clientKey": ANTICAPTCHA_API_KEY,
-        "task": {
-            "type": "ImageToTextTask",
-            "body": encoded_image
-        }
-    }
-
+    if "--file" in sys.argv:  # danh sách hoá đơn trong file JSON (không giới hạn độ dài như tham số lệnh)
+        f = Path(sys.argv[sys.argv.index("--file") + 1])
+        data = json.loads(f.read_text(encoding="utf-8"))
+        if f.name.startswith("_excel_"):
+            f.unlink(missing_ok=True)  # file tạm do bước đọc Excel tạo ra
+        return data.get("invoices", []) if isinstance(data, dict) else data
+    if "--b64" in sys.argv:
+        raw = sys.argv[sys.argv.index("--b64") + 1]
+    else:
+        raw = sys.stdin.read().strip()
+    if not raw:
+        return []
     try:
-        r = requests.post(ANTICAPTCHA_CREATE_URL, json=create_payload, timeout=30)
-        r.raise_for_status()
-        task_id = r.json().get("taskId")
-        if not task_id:
-            return ""
-    except:
-        return ""
+        data = json.loads(base64.b64decode(raw).decode("utf-8"))
+    except Exception:
+        data = json.loads(raw)  # cho phép truyền JSON thường qua stdin
+    if isinstance(data, dict):
+        data = data.get("invoices", [])
+    return data or []
 
-    for _ in range(20):
-        time.sleep(2)
+
+def emit(payload):
+    print(json.dumps(payload, ensure_ascii=False), flush=True)
+
+
+def safe_filename(s):
+    return re.sub(r'[\\/:*?"<>|\s]+', "_", str(s)).strip("_") or "unknown"
+
+
+def normalize_amount(v):
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    s = str(v).strip()
+    return s.replace(",", "").replace(" ", "")
+
+
+# ===== OPENAI (GPT) =====
+def _openai_error(r):
+    try:
+        err = r.json().get("error") or {}
+    except ValueError:
+        err = {}
+    return err.get("code") or err.get("type") or "", err.get("message") or r.text[:300]
+
+
+def openai_request(method, path, payload=None, timeout=90):
+    headers = {"Authorization": f"Bearer {OPENAI_API_KEY}"}
+    for attempt in range(4):
         try:
-            res = requests.post(ANTICAPTCHA_RESULT_URL, json={
-                "clientKey": ANTICAPTCHA_API_KEY,
-                "taskId": task_id
-            }, timeout=30)
+            r = requests.request(method, f"{OPENAI_BASE}{path}", json=payload, headers=headers, timeout=timeout)
+        except requests.RequestException as e:
+            if attempt == 3:
+                raise RuntimeError(f"Lỗi mạng khi gọi OpenAI: {e}")
+            time.sleep(2 * (attempt + 1))
+            continue
+        if r.status_code == 200:
+            return r.json()
+        code, msg = _openai_error(r)
+        if r.status_code in (401, 403):
+            raise FatalError(f"OpenAI: API key không hợp lệ hoặc không có quyền ({r.status_code}) - {msg}")
+        if r.status_code == 404:
+            raise FatalError(f"OpenAI: không dùng được model '{OPENAI_MODEL}' - {msg}")
+        if r.status_code == 429 and code == "insufficient_quota":
+            raise FatalError(f"OpenAI: tài khoản hết hạn mức/credit - {msg}")
+        if r.status_code == 400:
+            raise FatalError(f"OpenAI: request không hợp lệ (400) - {msg}")
+        if r.status_code == 429 or r.status_code >= 500:
+            wait = float(r.headers.get("retry-after", 0) or 0) or 3 * (attempt + 1)
+            log(f"⏳ OpenAI {r.status_code} ({code}), chờ {wait:.0f}s rồi thử lại")
+            time.sleep(min(wait, 30))
+            continue
+        raise RuntimeError(f"OpenAI lỗi {r.status_code}: {msg}")
+    raise RuntimeError("OpenAI liên tục báo quá tải/giới hạn tốc độ")
 
-            res.raise_for_status()
-            result = res.json()
 
-            if result.get("status") == "ready":
-                text = result["solution"]["text"]
-                return ''.join(c for c in text if c.isalnum()).strip().upper()
-
-        except:
-            return ""
-
-    return ""
+def check_openai_account():
+    if not OPENAI_API_KEY:
+        raise FatalError("Chưa cấu hình biến môi trường OPENAI_API_KEY")
+    openai_request("GET", f"/models/{OPENAI_MODEL}", timeout=20)
+    log(f"🤖 Đọc captcha bằng OpenAI model {OPENAI_MODEL} (reasoning: {OPENAI_REASONING_EFFORT})")
 
 
-# ===== MAIN =====
-def main():
-    invoices = read_invoices()
-    if not invoices:
-        print(json.dumps({"status": "error", "message": "No invoices provided"}))
-        return
+def _response_text(data):
+    if data.get("output_text"):
+        return data["output_text"]
+    parts = []
+    for item in data.get("output", []):
+        if item.get("type") == "message":
+            for c in item.get("content", []):
+                if c.get("type") == "output_text":
+                    parts.append(c.get("text", ""))
+    return "".join(parts)
 
+
+def solve_captcha_openai(pil_img):
+    # Model vision đọc tốt ảnh màu gốc; chỉ phóng to để nét hơn
+    img = pil_img.convert("RGB")
+    img = img.resize((img.width * 2, img.height * 2), Image.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("utf-8")
+
+    payload = {
+        "model": OPENAI_MODEL,
+        "input": [{
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": OPENAI_PROMPT},
+                {"type": "input_image", "image_url": data_url, "detail": "high"},
+            ],
+        }],
+        "max_output_tokens": 2000,
+        "store": False,
+    }
+    if OPENAI_REASONING_EFFORT:
+        payload["reasoning"] = {"effort": OPENAI_REASONING_EFFORT}
+
+    data = openai_request("POST", "/responses", payload)
+    raw = _response_text(data).strip()
+    text = "".join(c for c in raw if c.isascii() and c.isalnum()).upper()
+    if not 4 <= len(text) <= 8:
+        raise RuntimeError(f"OpenAI trả về captcha không hợp lệ: {raw[:50]!r}")
+    return text, data.get("id")
+
+
+# ===== CAPTCHA (chọn nhà cung cấp) =====
+def _check_api_provider(name):
+    if name == "openai":
+        check_openai_account()
+    else:
+        raise FatalError(f"Nhà cung cấp captcha không hợp lệ: '{name}' (dùng 'svg' hoặc 'openai')")
+
+
+def check_captcha_provider():
+    if CAPTCHA_PROVIDER == "svg":
+        try:
+            load_svg_templates()
+        except Exception as e:
+            raise FatalError(f"Không đọc được file mẫu captcha_templates.json: {e}")
+        log("🧩 Tự giải captcha SVG (không dùng dịch vụ ngoài)")
+        if CAPTCHA_FALLBACK not in ("", "none"):
+            try:
+                _check_api_provider(CAPTCHA_FALLBACK)
+                log(f"   dự phòng: {CAPTCHA_FALLBACK}")
+            except FatalError as e:
+                log(f"⚠️ Bỏ dự phòng {CAPTCHA_FALLBACK}: {e}")
+                globals()["CAPTCHA_FALLBACK"] = "none"
+    else:
+        _check_api_provider(CAPTCHA_PROVIDER)
+
+
+def _solve_with(name, raw_img):
+    if name == "openai":
+        return solve_captcha_openai(raw_img)
+    raise RuntimeError(f"Không có nhà cung cấp captcha '{name}'")
+
+
+def solve_captcha(raw_img, svg):
+    """Trả về (text, ref) với ref = (provider, id) dùng để báo captcha sai."""
+    if CAPTCHA_PROVIDER == "svg":
+        try:
+            if not svg:
+                raise CaptchaUnsolvable("trang không trả captcha dạng SVG")
+            return solve_svg(svg), ("svg", None)
+        except CaptchaUnsolvable as e:
+            if CAPTCHA_FALLBACK in ("", "none"):
+                raise RuntimeError(f"Không tự giải được captcha: {e}")
+            log(f"⚠️ Không tự giải được captcha ({e}) → dùng {CAPTCHA_FALLBACK}")
+            text, ref = _solve_with(CAPTCHA_FALLBACK, raw_img)
+            return text, (CAPTCHA_FALLBACK, ref)
+    text, ref = _solve_with(CAPTCHA_PROVIDER, raw_img)
+    return text, (CAPTCHA_PROVIDER, ref)
+
+
+def report_incorrect_captcha(ref):
+    """Chỉ để ghi log; svg/openai không có cơ chế báo sai."""
+    log(f"   (captcha sai, nguồn: {ref[0]})")
+
+
+# ===== BROWSER =====
+def new_driver():
     options = Options()
-    options.binary_location = CHROME_BIN
+    if Path(CHROME_BIN).exists():
+        options.binary_location = CHROME_BIN
     options.add_argument("--headless=new")
     options.add_argument("--no-sandbox")
     options.add_argument("--disable-dev-shm-usage")
+    options.add_argument("--disable-gpu")
+    options.add_argument(f"--window-size={WINDOW_SIZE[0]},{WINDOW_SIZE[1]}")
+    options.add_argument("--lang=vi-VN")
+    if Path(CHROMEDRIVER_PATH).exists():
+        driver = webdriver.Chrome(service=Service(CHROMEDRIVER_PATH), options=options)
+    else:  # chạy thử ngoài container
+        driver = webdriver.Chrome(options=options)
+    driver.set_page_load_timeout(60)
+    driver.set_window_size(*WINDOW_SIZE)
+    return driver
 
-    driver = webdriver.Chrome(service=Service(CHROMEDRIVER_PATH), options=options)
-    results = []
 
-    try:
-        driver.get("https://hoadondientu.gdt.gov.vn")
-        time.sleep(2)
-
+def open_portal(driver):
+    """Mở lại trang tra cứu -> form sạch, captcha mới, không còn kết quả/thông báo cũ."""
+    driver.get(PORTAL_URL)
+    WebDriverWait(driver, 30).until(EC.element_to_be_clickable((By.ID, "shdon")))
+    time.sleep(0.5)
+    # Đóng popup thông báo (nếu có)
+    for btn in driver.find_elements(By.CSS_SELECTOR, ".ant-modal-close"):
         try:
-            driver.find_element(By.CLASS_NAME, "ant-modal-close").click()
-            time.sleep(1)
-        except:
+            if btn.is_displayed():
+                btn.click()
+                time.sleep(0.3)
+        except Exception:
             pass
 
-        # ======================
-        # PROCESS FULL LIST
-        # ======================
-        for inv in invoices:
-            invoice_number = str(inv.get("invoiceNumber", ""))
-            amount = str(inv.get("amount", ""))
-            invoice_code = str(inv.get("invoiceCode", ""))
-            tax_id = str(inv.get("taxId", ""))
 
-            print(f"➡️ Processing invoice {invoice_number}...", flush=True)
+def clear_and_type(driver, element_id, text):
+    el = driver.find_element(By.ID, element_id)
+    el.click()
+    el.send_keys(Keys.CONTROL + "a")
+    el.send_keys(Keys.BACKSPACE)
+    el.send_keys(str(text))
 
-            invoice_result = {
-                "invoice": invoice_number,
-                "captcha": None,
-                "status": "error",
-                "message": None,
-                "screenshot": None,
-            }
 
-            success = False
-            last_error = "Unknown Error"
+def capture_captcha(driver, path):
+    img_el = WebDriverWait(driver, 15).until(
+        EC.presence_of_element_located((By.CSS_SELECTOR, 'img[alt="captcha"]'))
+    )
+    WebDriverWait(driver, 15).until(
+        lambda d: d.execute_script("return arguments[0].complete && arguments[0].naturalWidth > 0", img_el)
+    )
+    img_el.screenshot(str(path))
+    svg = None
+    src = img_el.get_attribute("src") or ""
+    if src.startswith("data:image/svg+xml"):
+        header, _, data = src.partition(",")
+        svg = base64.b64decode(data).decode("utf-8", "replace") if ";base64" in header else unquote(data)
+    return Image.open(path), svg
 
-            # ========= RETRY LOOP =========
-            for attempt in range(MAX_RETRIES):
 
+def wait_spinner_gone(driver, timeout=RESULT_TIMEOUT):
+    try:
+        WebDriverWait(driver, timeout).until_not(
+            EC.presence_of_element_located((By.CSS_SELECTOR, ".ant-spin-spinning"))
+        )
+    except TimeoutException:
+        log("⚠️ Loader vẫn chưa tắt")
+
+
+def notification_text(driver):
+    texts = []
+    for el in driver.find_elements(By.CSS_SELECTOR, ".ant-notification-notice, .ant-message-notice"):
+        try:
+            if el.is_displayed() and el.text.strip():
+                texts.append(el.text.strip())
+        except Exception:
+            pass
+    return " | ".join(texts)
+
+
+def form_errors(driver):
+    texts = []
+    for el in driver.find_elements(By.CSS_SELECTOR, ".ant-form-item-explain-error, .ant-form-explain"):
+        try:
+            if el.is_displayed() and el.text.strip():
+                texts.append(el.text.strip())
+        except Exception:
+            pass
+    return " | ".join(texts)
+
+
+def find_text(driver, text):
+    els = driver.find_elements(By.XPATH, f"//*[contains(text(), '{text}')]")
+    for el in els:
+        try:
+            if el.is_displayed():
+                return el.text.strip()
+        except Exception:
+            pass
+    return None
+
+
+RE_NOT_FOUND = re.compile(r"Không tồn tại hóa đơn[^\n]*", re.I)
+RE_FOUND = re.compile(r"(?<!Không )(?<!không )Tồn tại hóa đơn[^\n]*")
+
+
+def classify_page(driver):
+    """Đọc toàn bộ chữ đang hiển thị trong 1 lần (không bị lệch khi trang đang render lại)."""
+    note = notification_text(driver)
+    if note and "captcha" in note.lower():
+        return "captcha_wrong", note
+    text = driver.execute_script("return document.body ? document.body.innerText : ''") or ""
+    m = RE_NOT_FOUND.search(text)
+    if m:
+        return "not_found", m.group(0).strip()
+    m = RE_FOUND.search(text)
+    if m:
+        return "found", m.group(0).strip()
+    if note:
+        return "portal_error", note
+    errs = form_errors(driver)
+    if errs:
+        return "portal_error", errs
+    return None, None
+
+
+def wait_for_result(driver):
+    """Chờ cổng trả kết quả. Trả về (kind, message)."""
+    deadline = time.time() + RESULT_TIMEOUT
+    while time.time() < deadline:
+        kind, msg = classify_page(driver)
+        if kind:
+            return kind, msg
+        time.sleep(0.5)
+    return "timeout", f"Cổng không trả kết quả sau {RESULT_TIMEOUT}s"
+
+
+def confirm_result(driver, kind, msg, timeout=8):
+    """Trang có thể đổi nội dung ngay sau lần đọc đầu (vd thoáng hiện 'Không tồn tại' rồi đổi thành 'Tồn tại').
+    Chờ loader tắt rồi đọc lại tới khi 2 lần liên tiếp giống nhau."""
+    wait_spinner_gone(driver)
+    deadline = time.time() + timeout
+    last = (kind, msg)
+    while time.time() < deadline:
+        time.sleep(0.7)
+        cur = classify_page(driver)
+        if cur[0] is None:
+            continue
+        if cur[0] == last[0]:
+            return cur
+        log(f"↺ Kết quả đổi từ {last[0]} sang {cur[0]}, đọc lại")
+        last = cur
+    return last
+
+
+def fullpage_screenshot(driver, file_path):
+    shot = driver.execute_cdp_cmd(
+        "Page.captureScreenshot", {"fromSurface": True, "captureBeyondViewport": True}
+    )
+    with open(file_path, "wb") as f:
+        f.write(base64.b64decode(shot["data"]))
+
+
+# ===== MAIN =====
+def process_invoice(driver, inv, out_dir):
+    invoice_number = str(inv.get("invoiceNumber", "")).strip()
+    invoice_code = str(inv.get("invoiceCode", "")).strip()
+    tax_id = str(inv.get("taxId", "")).strip()
+    amount = normalize_amount(inv.get("amount", ""))
+
+    base = f"{safe_filename(invoice_number)}-{safe_filename(invoice_code)}"
+    captcha_path = out_dir / f"{base}_captcha.png"
+    result = {
+        "invoice": invoice_number,
+        "invoiceCode": invoice_code,
+        "taxId": tax_id,
+        "amount": amount,
+        "captcha": None,
+        "status": "error",
+        "message": None,
+        "screenshot": None,
+        "path": None,
+        "attempts": 0,
+    }
+
+    last_error = "Không rõ lỗi"
+    for attempt in range(1, MAX_RETRIES + 1):
+        result["attempts"] = attempt
+        try:
+            open_portal(driver)
+            clear_and_type(driver, "shdon", invoice_number)
+            clear_and_type(driver, "tgtttbso", amount)
+            clear_and_type(driver, "khhdon", invoice_code)
+            clear_and_type(driver, "nbmst", tax_id)
+
+            captcha_text, task_id = solve_captcha(*capture_captcha(driver, captcha_path))
+            result["captcha"] = captcha_text
+            log(f"🔐 [{invoice_number}] attempt {attempt}: captcha {captcha_text}")
+
+            clear_and_type(driver, "cvalue", captcha_text)
+            WebDriverWait(driver, 10).until(
+                EC.element_to_be_clickable((By.XPATH, "//button[@type='submit'][.//span[normalize-space()='Tìm kiếm']]"))
+            ).click()
+
+            kind, msg = wait_for_result(driver)
+
+            if kind == "captcha_wrong":
+                log(f"❌ [{invoice_number}] captcha sai → thử lại")
+                report_incorrect_captcha(task_id)
+                last_error = "Captcha sai"
+                continue
+
+            if kind in ("timeout", "portal_error") and attempt < MAX_RETRIES:
+                log(f"⚠️ [{invoice_number}] {msg} → thử lại")
+                last_error = msg
+                continue
+
+            if kind in ("found", "not_found"):
+                kind, msg = confirm_result(driver, kind, msg)
+            else:
+                wait_spinner_gone(driver)
+            suffix = ".png" if kind == "found" else ".error.png"
+            shot = out_dir / f"{base}{suffix}"
+            fullpage_screenshot(driver, str(shot))
+
+            result["status"] = {"found": "ok", "not_found": "not_found"}.get(kind, "error")
+            result["message"] = msg
+            result["screenshot"] = result["path"] = str(shot)
+            return result
+
+        except FatalError:
+            raise
+        except Exception as e:
+            last_error = f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"
+            log(f"❌ [{invoice_number}] attempt {attempt}: {last_error}")
+            if isinstance(e, WebDriverException) and _session_dead(driver):
+                raise  # để main() khởi tạo lại trình duyệt
+        finally:
+            captcha_path.unlink(missing_ok=True)
+
+    # Hết số lần thử
+    shot = out_dir / f"{base}.error.png"
+    try:
+        fullpage_screenshot(driver, str(shot))
+        result["screenshot"] = result["path"] = str(shot)
+    except Exception:
+        pass
+    result["status"] = "error"
+    result["message"] = last_error
+    return result
+
+
+def _session_dead(driver):
+    try:
+        driver.execute_script("return 1")
+        return False
+    except Exception:
+        return True
+
+
+def main():
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_dir = OUTPUT_DIR / timestamp
+    out = {"status": "done", "folder": timestamp, "folderPath": str(out_dir), "message": None, "results": []}
+
+    try:
+        invoices = read_invoices()
+    except Exception as e:
+        out.update(status="error", message=f"Input không hợp lệ: {e}")
+        emit(out)
+        return
+    if not invoices:
+        out.update(status="error", message="Không có hoá đơn hợp lệ để tra cứu")
+        emit(out)
+        return
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        check_captcha_provider()
+    except FatalError as e:
+        out.update(status="error", message=str(e))
+        emit(out)
+        return
+
+    driver = None
+    fatal = None
+    try:
+        driver = new_driver()
+        for idx, inv in enumerate(invoices, 1):
+            if fatal:
+                out["results"].append({
+                    "invoice": str(inv.get("invoiceNumber", "")), "invoiceCode": str(inv.get("invoiceCode", "")),
+                    "status": "error", "message": f"Bỏ qua do lỗi trước đó: {fatal}", "path": None, "screenshot": None,
+                })
+                continue
+
+            log(f"➡️ ({idx}/{len(invoices)}) Hoá đơn {inv.get('invoiceNumber')} - {inv.get('invoiceCode')}")
+            try:
+                res = process_invoice(driver, inv, out_dir)
+            except FatalError as e:
+                fatal = str(e)
+                log(f"🛑 {fatal}")
+                out["results"].append({
+                    "invoice": str(inv.get("invoiceNumber", "")), "invoiceCode": str(inv.get("invoiceCode", "")),
+                    "status": "error", "message": fatal, "path": None, "screenshot": None,
+                })
+                continue
+            except WebDriverException as e:
+                log(f"♻️ Trình duyệt bị lỗi, khởi động lại: {e}")
                 try:
-                    # Fill form
-                    clear_and_type(driver.find_element(By.ID, "shdon"), invoice_number)
-                    clear_and_type(driver.find_element(By.ID, "tgtttbso"), amount)
-                    clear_and_type(driver.find_element(By.ID, "khhdon"), invoice_code)
-                    clear_and_type(driver.find_element(By.ID, "nbmst"), tax_id)
-
-                    # Capture captcha
-                    captcha_img = capture_captcha(driver, invoice_number)
-                    clean_img = preprocess_for_anticaptcha(captcha_img)
-                    captcha_text = solve_captcha_anticaptcha(clean_img)
-
-                    if not captcha_text:
-                        last_error = "AntiCaptcha không trả về captcha"
-                        raise Exception(last_error)
-
-                    print(f"🔐 Captcha solved attempt {attempt+1}: {captcha_text}")
-                    invoice_result["captcha"] = captcha_text
-
-                    captcha_input = driver.find_element(By.ID, "cvalue")
-                    captcha_input.clear()
-                    captcha_input.send_keys(captcha_text)
-
-                    submit_btn = WebDriverWait(driver, 10).until(
-                        EC.element_to_be_clickable((By.XPATH, "//button[@type='submit']//span[text()='Tìm kiếm']/.."))
-                    )
-                    submit_btn.click()
-                    time.sleep(2)
-
-                    # ===== CAPTCHA WRONG =====
-                    if is_captcha_error_popup(driver):
-                        print("❌ Captcha sai → retry")
-                        click_reload_captcha_button(driver)
-
-                        try:
-                            (OUTPUT_DIR / f"{invoice_number}_captcha.png").unlink(missing_ok=True)
-                        except:
-                            pass
-
-                        last_error = "Captcha sai"
-                        continue  # retry tiếp
-
-                    # ===== INVOICE NOT FOUND =====
-                    try:
-                        no_invoice_msg = driver.find_element(By.XPATH,
-                            "//p[contains(text(),'Không tồn tại hóa đơn có thông tin trùng khớp')]"
-                        )
-                        msg = no_invoice_msg.text.strip()
-
-                        error_file = OUTPUT_DIR / f"{invoice_number}-{invoice_code}.error.png"
-                        try:
-    # chờ spinner biến mất
-                            WebDriverWait(driver, 20).until_not(
-                                EC.presence_of_element_located((By.CLASS_NAME, "ant-spin-dot"))
-                            )
-                        except:
-                            print("⚠️ Loader không biến mất – fallback check...")
-
-                        try:
-                            WebDriverWait(driver, 20).until(
-                                EC.presence_of_element_located(
-                                    (By.XPATH, "//p[contains(text(),'Tồn tại hóa đơn')]")
-                                )
-                            )
-                        except:
-                            print("⚠️ Không tìm thấy text xác nhận, có thể vẫn OK")
-
-                        fullpage_screenshot(driver, str(error_file))
-
-                        invoice_result["status"] = "not_found"
-                        invoice_result["message"] = msg
-                        invoice_result["screenshot"] = str(error_file)
-
-                        try:
-                            (OUTPUT_DIR / f"{invoice_number}_captcha.png").unlink(missing_ok=True)
-                        except:
-                            pass
-
-                        success = False
-                        break
-
-                    except:
-                        pass
-
-                    # ===== SUCCESS =====
-                    out_file = OUTPUT_DIR / f"{invoice_number}-{invoice_code}.png"
-                    fullpage_screenshot(driver, str(out_file))
-
-                    invoice_result["status"] = "ok"
-                    invoice_result["screenshot"] = str(out_file)
-                    success = True
-
-                    try:
-                        (OUTPUT_DIR / f"{invoice_number}_captcha.png").unlink(missing_ok=True)
-                    except:
-                        pass
-
-                    break  # success → thoát retry
-
-                except Exception as e:
-                    last_error = str(e)
-                    print(f"❌ Error on attempt {attempt+1} for {invoice_number}: {last_error}")
-                    continue  # chỉ retry, không đánh dấu lỗi ở đây
-
-            # ====== SAU KHI THOÁT RETRY LOOP ======
-            if not success:
-                error_file = OUTPUT_DIR / f"{invoice_number}-{invoice_code}.error.png"
-
-                try:
-                    fullpage_screenshot(driver, str(error_file))
-                except:
+                    driver.quit()
+                except Exception:
                     pass
-
-                invoice_result["status"] = "error"
-                invoice_result["message"] = last_error
-                invoice_result["screenshot"] = str(error_file)
-
-                try:
-                    (OUTPUT_DIR / f"{invoice_number}_captcha.png").unlink(missing_ok=True)
-                except:
-                    pass
-
-            results.append(invoice_result)
-
-        print(json.dumps({"status": "done", "results": results}))
-
+                driver = new_driver()
+                res = process_invoice(driver, inv, out_dir)
+            out["results"].append(res)
+            log(f"   → {res['status']}: {res.get('message')}")
+    except FatalError as e:
+        fatal = str(e)
+    except Exception as e:
+        fatal = f"{type(e).__name__}: {e}"
+        log(f"🛑 {fatal}")
     finally:
-        driver.quit()
+        if driver:
+            try:
+                driver.quit()
+            except Exception:
+                pass
+
+    if fatal:
+        out["message"] = fatal
+    # Chỉ coi là lỗi toàn cục khi không có ảnh nào để đưa vào PDF
+    if not any(r.get("path") for r in out["results"]):
+        out["status"] = "error"
+        out["message"] = out["message"] or "Không tra cứu được hoá đơn nào"
+    try:  # để bước tạo PDF đọc kết quả từ file thay vì qua tham số lệnh
+        (out_dir / "results.json").write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    except Exception as e:
+        log(f"⚠️ Không ghi được results.json: {e}")
+    emit(out)
 
 
 if __name__ == "__main__":

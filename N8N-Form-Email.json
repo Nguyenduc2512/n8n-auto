@@ -1,0 +1,495 @@
+{
+  "id": "AutoFillFormMail1",
+  "versionId": "63b3e7cb-4303-45bb-9b36-f78142b19edc",
+  "name": "Tra cứu HĐ - Form upload + Email",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Tra cứu hoá đơn điện tử",
+        "formDescription": "Tải lên bảng kê hoá đơn (.xlsx). Hệ thống tra cứu trên hoadondientu.gdt.gov.vn và gửi file PDF kết quả về email của bạn (khoảng 20–25 giây / hoá đơn).",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "File bảng kê (.xlsx)",
+              "fieldType": "file",
+              "multipleFiles": false,
+              "acceptFileTypes": ".xlsx,.xlsm",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Email nhận kết quả",
+              "fieldType": "email",
+              "placeholder": "ten@congty.com",
+              "requiredField": true
+            }
+          ]
+        },
+        "responseMode": "onReceived",
+        "options": {
+          "path": "tra-cuu-hoa-don",
+          "buttonLabel": "Gửi tra cứu",
+          "respondWithOptions": {
+            "values": {
+              "respondWith": "text",
+              "formSubmittedText": "Đã nhận file. Kết quả sẽ được gửi tới email của bạn khi tra cứu xong."
+            }
+          }
+        }
+      },
+      "id": "50ef1108-413c-5381-85ef-e9f23fbbf114",
+      "name": "Form upload",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.3,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "005a4ae3-077b-556c-9def-dbce957ef282"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Lấy file Excel + email từ form, ghi file tạm ra đĩa cho script Python đọc\nconst item = $input.first();\nconst key = Object.keys(item.binary || {})[0];\nif (!key) throw new Error('Form không có file đính kèm');\nconst bin = item.binary[key];\nconst name = String(bin.fileName || 'bang ke.xlsx');\nconst email = String(Object.entries(item.json).find(([k]) => /email/i.test(k))?.[1] || '').trim();\nconst path = `/data/outputs/_excel_${$execution.id}_${Date.now()}.xlsx`;  // file tạm, bị xoá ngay sau khi đọc\nconst q = s => \"'\" + String(s).replace(/'/g, `'\\\\''`) + \"'\";\nreturn [{\n  json: { path, name, email, cmd: `python3 /data/scripts/parse_invoice_excel.py ${q(path)} ${q(name)} --delete --save-invoices ${q(path + '.invoices.json')}` },\n  binary: { data: bin },\n}];\n"
+      },
+      "id": "6d2818fa-6cad-51d3-ac3f-76f5afad0a86",
+      "name": "Prepare Excel",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "={{ $json.path }}",
+        "dataPropertyName": "data",
+        "options": {}
+      },
+      "id": "925ec9c7-5aef-524a-8d04-988c7dffa23d",
+      "name": "Save Excel to disk",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "command": "={{ $('Prepare Excel').first().json.cmd }}"
+      },
+      "id": "6924723e-a7f9-5b69-a7ee-19fd5ed4c167",
+      "name": "Parse Excel",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ],
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Kết quả đọc Excel từ parse_invoice_excel.py (1 dòng JSON trên stdout)\nconst out = $json;\nlet d = null;\nfor (const line of String(out.stdout || '').trim().split('\\n').reverse()) {\n  try { d = JSON.parse(line); break; } catch (e) { /* bỏ qua */ }\n}\nconst name = $('Prepare Excel').first().json.name;\nif (!d) {\n  d = {\n    status: 'error', invoices: [], skipped: [], warnings: [], sheets: [],\n    message: 'Không đọc được file Excel: ' + (out.error?.message || out.stderr || 'script không có output'),\n  };\n}\nreturn [{ json: {\n  status: d.status,\n  message: d.message,\n  fileName: d.fileName || name,\n  newName: d.newName || name.replace(/\\.(xlsx|xlsm)$/i, ''),\n  invoices: d.invoices || [],\n  invoicesFile: d.invoicesFile || null,  // danh sách hoá đơn đã ghi ra file cho bước tra cứu\n  skipped: d.skipped || [],\n  warnings: d.warnings || [],\n  sheets: d.sheets || [],\n} }];\n"
+      },
+      "id": "ba0d35e0-5da6-5f00-bdf4-c8dde884cec4",
+      "name": "Convert data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Truyền danh sách hoá đơn sang Python qua FILE (tham số lệnh bị giới hạn ~128KB -> lỗi E2BIG với file lớn)\nconst f = $json.invoicesFile;\nif (f) {\n  return [{ json: { cmd: `python3 -u /data/scripts/fill_invoice_form.py --file '${f}'` } }];\n}\n// Không có hoá đơn nào -> script trả lỗi \"Không có hoá đơn hợp lệ\" để đi nhánh báo lỗi\nreturn [{ json: { cmd: `python3 -u /data/scripts/fill_invoice_form.py --b64 'W10='` } }];\n"
+      },
+      "id": "5331a098-82fc-5f5d-8658-0473839d9422",
+      "name": "Make data to PY selenium",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "command": "={{ $json.cmd }}"
+      },
+      "id": "621538fd-58f2-56ca-9963-8ecce5c394d4",
+      "name": "Execute Command",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        0
+      ],
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Python in ra đúng 1 dòng JSON trên stdout (dòng cuối); log nằm ở stderr\nconst out = $json;\nconst conv = $('Convert data').first().json;\nlet data = null;\nfor (const line of String(out.stdout || '').trim().split('\\n').reverse()) {\n  try {\n    const d = JSON.parse(line);\n    if (d && typeof d === 'object' && 'status' in d) { data = d; break; }\n  } catch (e) { /* bỏ qua dòng không phải JSON */ }\n}\nif (!data) {\n  const err = out.error?.message || out.error || '';\n  data = {\n    status: 'error',\n    message: `Script tra cứu không trả kết quả (exitCode=${out.exitCode ?? '?'}) ${err} ${String(out.stderr || '').slice(-800)}`.trim(),\n    results: [],\n  };\n}\n// File Excel không có hoá đơn hợp lệ -> báo lý do từ bước đọc Excel\nif (!conv.invoices.length && conv.message) data = { ...data, status: 'error', message: conv.message };\nreturn [{ json: {\n  ...data,\n  fileName: conv.fileName,\n  newName: conv.newName,\n  skipped: conv.skipped,\n  warnings: conv.warnings,\n} }];\n"
+      },
+      "id": "70302d47-331e-5c3b-be74-8dd96ba02904",
+      "name": "Get response from py",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "32b4c0c1-3b48-4e21-90a3-4553b1417ecb",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "error",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7e82a784-1fbc-57d2-b03c-ecb1a40373df",
+      "name": "If",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Không tra cứu được (file sai mẫu, lỗi captcha...) -> báo lỗi qua email\nconst p = $('Prepare Excel').first().json;\nconst d = $json;\nconst esc = s => String(s ?? '').replace(/[&<>\"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[ch]));\nconst skipped = (d.skipped || []).slice(0, 30)\n  .map(s => `Sheet '${esc(s.sheet)}' dòng ${s.row}: ${esc(s.reason)}${s.value ? ` – \"${esc(s.value)}\"` : ''}`);\nreturn [{ json: {\n  to: p.email,\n  subject: `Không tra cứu được hoá đơn - ${p.name}`,\n  html: `<p>Không tra cứu được file <b>${esc(p.name)}</b>.</p>\n         <p>Lý do: <b>${esc(d.message || 'Không rõ')}</b></p>\n         ${skipped.length ? `<p>Các dòng bị bỏ qua:<br>${skipped.join('<br>')}</p>` : ''}\n         <p>Kiểm tra file cần có các cột: Ký hiệu hoá đơn, Số hoá đơn, MST người bán, Giá trị hoá đơn.</p>`,\n} }];\n"
+      },
+      "id": "f2c302eb-7b48-52e8-8c24-5c84bbc16c6a",
+      "name": "Error email content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.MAIL_FROM }}",
+        "toEmail": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "html",
+        "html": "={{ $json.html }}",
+        "options": {}
+      },
+      "id": "13912d1f-4dcc-537f-9b46-376d26a3284b",
+      "name": "Send error email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2200,
+        220
+      ],
+      "credentials": {
+        "smtp": {
+          "id": "SmtpKetQua00001",
+          "name": "SMTP gửi kết quả"
+        }
+      },
+      "webhookId": "fa522352-6f24-43d4-b238-b252d2b928ab"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Như bản Drive, nhưng tách file ảnh thành phần <= 15MB để vừa giới hạn đính kèm email (Gmail: 25MB sau mã hoá)\nconst d = $json;\n// Không truyền danh sách kết quả qua lệnh (quá dài với file lớn): script PDF tự đọc results.json trong thư mục\nconst payload = Buffer.from(JSON.stringify({\n  folder: d.folderPath || `/data/outputs/${d.folder}`,\n  newName: d.newName,\n  skipped: (d.skipped || []).slice(0, 300),\n  warnings: d.warnings || [],\n  maxPartMB: 15,\n})).toString('base64');\nreturn [{ json: { cmd: `echo '${payload}' | python3 -u /data/scripts/generate_invoice_pdf.py` } }];\n"
+      },
+      "id": "bf018c14-421e-5554-aff5-053d5a057377",
+      "name": "Make data to PY create PDF",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "command": "={{ $json.cmd }}"
+      },
+      "id": "3e360273-b3b1-5c5f-959d-f2a697dc94c2",
+      "name": "Create file PDF",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        2200,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// generate_invoice_pdf.py tạo 2 file: ảnh tra cứu + bảng kết quả -> trả 1 item / file để upload\nconst out = $json;\nconst last = String(out.stdout || '').trim().split('\\n').pop() || '';\nlet d = null;\ntry { d = JSON.parse(last); } catch (e) { /* xử lý bên dưới */ }\nif (!d || !Array.isArray(d.files) || !d.files.length) {\n  throw new Error('Tạo PDF thất bại: ' + (d?.error || out.error?.message || out.stderr || 'script không có output'));\n}\nconst py = $('Get response from py').first().json;\nconst counts = { ok: 0, not_found: 0, error: 0 };\nfor (const r of py.results || []) counts[r.status] = (counts[r.status] || 0) + 1;\nreturn d.files.map(f => ({ json: {\n  ...f,                       // kind, filename, path, pages\n  fileName: py.fileName,\n  counts,\n  warning: py.message || null,\n  warnings: py.warnings || [],\n  skipped: py.skipped || [],\n} }));\n"
+      },
+      "id": "ce955bd3-99a6-51c8-8e49-0518a6aee4a3",
+      "name": "Parse PDF output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "fileSelector": "={{ $json.path }}",
+        "options": {}
+      },
+      "id": "928e2523-cf3d-50bb-901e-a5b5bed31f15",
+      "name": "Read PDF files",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        2640,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Gom file PDF thành email: email 1 = bảng kết quả + phần ảnh 1; mỗi phần ảnh còn lại 1 email\nconst files = $input.all();  // từ Read/Write Files (thứ tự như Parse PDF output)\nconst meta = $('Parse PDF output').all().map(i => i.json);\nconst to = $('Prepare Excel').first().json.email;\nconst info = meta[0];\nconst c = info.counts || {};\nconst esc = s => String(s ?? '').replace(/[&<>\"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[ch]));\n\nconst summary = files.find((f, i) => meta[i].kind === 'summary');\nconst parts = files.map((f, i) => ({ f, m: meta[i] })).filter(x => x.m.kind === 'screenshots');\nconst groups = parts.length ? parts.map((p, i) => (i === 0 && summary ? [summary, p.f] : [p.f]))\n                            : (summary ? [[summary]] : []);\n\nconst skipped = info.skipped || [];\nconst notes = [...(info.warnings || []), ...(info.warning ? [info.warning] : [])];\nconst bodyHead = `\n  <p>Kết quả tra cứu hoá đơn cho file <b>${esc(info.fileName)}</b>:</p>\n  <ul>\n    <li>Tồn tại: <b style=\"color:#16803d\">${c.ok || 0}</b></li>\n    <li>Không tồn tại: <b style=\"color:#b45309\">${c.not_found || 0}</b></li>\n    <li>Lỗi: <b style=\"color:#b91c1c\">${c.error || 0}</b></li>\n    ${skipped.length ? `<li>Dòng Excel bị bỏ qua: <b>${skipped.length}</b> (xem cuối file Kết quả tra cứu)</li>` : ''}\n  </ul>\n  ${notes.length ? `<p>Lưu ý:<br>${notes.map(esc).join('<br>')}</p>` : ''}`;\n\nreturn groups.map((g, i) => {\n  const binary = {};\n  g.forEach((f, j) => { binary[`att_${j}`] = f.binary.data; });\n  const partNote = groups.length > 1 ? ` (phần ${i + 1}/${groups.length})` : '';\n  return { json: {\n    to,\n    subject: `Kết quả tra cứu hoá đơn - ${info.fileName}${partNote}`,\n    html: (i === 0 ? bodyHead : `<p>File ảnh tra cứu tiếp theo cho <b>${esc(info.fileName)}</b>.</p>`)\n      + `<p>Đính kèm: ${g.map(f => esc(f.binary.data.fileName)).join(', ')}</p>`,\n    attachments: Object.keys(binary).join(','),\n  }, binary };\n});\n"
+      },
+      "id": "8cd92b8e-e988-5619-b0ea-1dc5685e394e",
+      "name": "Build emails",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        0
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.MAIL_FROM }}",
+        "toEmail": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "html",
+        "html": "={{ $json.html }}",
+        "options": {
+          "attachments": "={{ $json.attachments }}"
+        }
+      },
+      "id": "6ad1bc2c-b535-5192-84ab-d4650e84d75d",
+      "name": "Send result email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        3080,
+        0
+      ],
+      "credentials": {
+        "smtp": {
+          "id": "SmtpKetQua00001",
+          "name": "SMTP gửi kết quả"
+        }
+      },
+      "webhookId": "de6fed42-885c-4609-a2f0-da6d335d5a9f"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Form upload": {
+      "main": [
+        [
+          {
+            "node": "Prepare Excel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Excel": {
+      "main": [
+        [
+          {
+            "node": "Save Excel to disk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Excel to disk": {
+      "main": [
+        [
+          {
+            "node": "Parse Excel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Excel": {
+      "main": [
+        [
+          {
+            "node": "Convert data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert data": {
+      "main": [
+        [
+          {
+            "node": "Make data to PY selenium",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make data to PY selenium": {
+      "main": [
+        [
+          {
+            "node": "Execute Command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Command": {
+      "main": [
+        [
+          {
+            "node": "Get response from py",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get response from py": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Error email content",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Make data to PY create PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error email content": {
+      "main": [
+        [
+          {
+            "node": "Send error email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Make data to PY create PDF": {
+      "main": [
+        [
+          {
+            "node": "Create file PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create file PDF": {
+      "main": [
+        [
+          {
+            "node": "Parse PDF output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse PDF output": {
+      "main": [
+        [
+          {
+            "node": "Read PDF files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read PDF files": {
+      "main": [
+        [
+          {
+            "node": "Build emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build emails": {
+      "main": [
+        [
+          {
+            "node": "Send result email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": []
+}

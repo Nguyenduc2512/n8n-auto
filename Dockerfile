@@ -1,4 +1,4 @@
-FROM n8nio/n8n:latest
+FROM n8nio/n8n:1.123.5
 
 USER root
 
@@ -28,6 +28,7 @@ RUN apk add --no-cache \
     chromium-chromedriver \
     udev \
     ttf-freefont \
+    font-dejavu \
     dumb-init \
     py3-requests
 
@@ -38,7 +39,7 @@ RUN pip3 install --break-system-packages --no-cache-dir \
     cairosvg \
     numpy \
     pillow \
-    python-docx
+    openpyxl
 
 # Đặt path trình duyệt cho Selenium
 ENV CHROME_BIN=/usr/bin/chromium-browser
