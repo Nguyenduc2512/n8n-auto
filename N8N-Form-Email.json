@@ -1,6 +1,6 @@
 {
   "id": "AutoFillFormMail1",
-  "versionId": "415034ac-6b4d-4593-8e6d-d61b96d7d973",
+  "versionId": "c1580fc4-a822-41cb-8451-f55f8522062c",
   "name": "Tra cứu HĐ - Upload + Email",
   "nodes": [
     {
@@ -243,7 +243,7 @@
           },
           "conditions": [
             {
-              "id": "053fc716-961b-40e8-8f67-6cfed173f874",
+              "id": "b59576a1-c96d-4e50-89e3-6924fb9f5594",
               "leftValue": "={{ $json.status }}",
               "rightValue": "error",
               "operator": {
@@ -302,7 +302,7 @@
           "name": "SMTP gửi kết quả"
         }
       },
-      "webhookId": "384a1727-9d2c-4a6f-9496-edb4339259d8",
+      "webhookId": "077d7e54-727d-4673-ae77-55f23cd7df85",
       "onError": "continueRegularOutput"
     },
     {
@@ -371,8 +371,7 @@
       "position": [
         3520,
         0
-      ],
-      "executeOnce": true
+      ]
     },
     {
       "parameters": {
@@ -399,7 +398,7 @@
           "name": "SMTP gửi kết quả"
         }
       },
-      "webhookId": "872d70b0-80ad-4f4a-b8ee-d07a15144294",
+      "webhookId": "87ae18b8-c285-4661-a2e6-072deede849a",
       "onError": "continueErrorOutput"
     },
     {
