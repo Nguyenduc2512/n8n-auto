@@ -54,6 +54,8 @@ Trang tra cứu: `http://<server>:5678/webhook/tra-cuu-hoa-don`
 **Mã truy cập:** đặt `ACCESS_KEY=<mã>` trong `.env` rồi `docker compose up -d`. Người dùng phải nhập đúng mã mới
 tải file lên / xem tiến độ được (kiểm tra ở phía server). Đổi mã = sửa `.env` + `docker compose up -d`.
 Để trống `ACCESS_KEY` thì ai có link cũng dùng được.
+Nhập đúng mã một lần thì trình duyệt giữ phiên đăng nhập `SESSION_HOURS` giờ (mặc định 12, cookie HttpOnly) –
+F5 hay mở lại trang không phải nhập lại. Đổi `ACCESS_KEY` thì mọi phiên cũ hết hiệu lực.
 
 ## Cloudflare Tunnel (đưa trang tra cứu ra internet)
 

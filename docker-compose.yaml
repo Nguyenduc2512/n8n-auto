@@ -26,6 +26,9 @@ services:
       - LOOKUP_CONCURRENCY=${LOOKUP_CONCURRENCY:-2}
       # Mã truy cập trang tra cứu (để trống = không yêu cầu mã)
       - ACCESS_KEY=${ACCESS_KEY:-}
+      # Thời gian giữ phiên đăng nhập trang tra cứu (giờ); Code node cần module crypto để ký phiên
+      - SESSION_HOURS=${SESSION_HOURS:-12}
+      - NODE_FUNCTION_ALLOW_BUILTIN=crypto
       # Đọc captcha: khai báo key trong file .env (không commit)
       - CAPTCHA_PROVIDER=${CAPTCHA_PROVIDER:-svg}
       - CAPTCHA_FALLBACK=${CAPTCHA_FALLBACK:-none}
